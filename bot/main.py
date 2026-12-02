@@ -13,7 +13,7 @@ from decimal import Decimal
 
 from bot.config import load_settings
 from bot.db import get_session, init_database, session_factory
-from bot.menu import access_submit_menu, admin_menu, comment_menu, confirm_menu, contact_menu, form_menu, marketplace_menu, partner_menu, partner_menu_for_access, product_menu, regulation_menu, role_menu, weight_menu
+from bot.menu import access_submit_menu, admin_menu, comment_menu, confirm_menu, contact_menu, form_menu, marketplace_menu, organization_menu, partner_menu, partner_menu_for_access, product_menu, regulation_menu, role_menu, weight_menu
 from bot.models import AccessRequest, Partner, Product, Request as DbRequest, RequestStatus, User
 from bot.sheets import append_request
 
@@ -22,8 +22,14 @@ router = Router()
 settings = load_settings()
 accepted_users: set[int] = set()
 
+PARTNER_ORGANIZATIONS = [
+    "ИП Дарья", "ИП Сангинова", "ООО ФРУНАТ", "ИП Рахматов Р.Д.",
+    "ИП Рахматов Б.Д.", "ИП Ампукаев Д.Ч.", "ИП Мардонов А.",
+]
+
 
 class RequestForm(StatesGroup):
+    organization = State()
     product = State()
     marketplace = State()
     weight = State()
@@ -125,14 +131,14 @@ async def access_role(message: Message, state: FSMContext) -> None:
         await state.update_data(role=role); await state.set_state(AccessForm.brands)
     else:
         await state.update_data(role=role); await state.set_state(AccessForm.brands)
-    await message.answer("Выберите ИП/ООО, под которыми вы работаете. Можно выбрать несколько.", reply_markup=partner_menu_for_access(["ИП Дарья", "ИП Сангинова", "ООО ФРУНАТ", "ИП Рахматов Р.Д.", "ИП Рахматов Б.Д.", "ИП Ампукаев Д.Ч."], []))
+    await message.answer("Выберите ИП/ООО, под которыми вы работаете. Можно выбрать несколько.", reply_markup=partner_menu_for_access(PARTNER_ORGANIZATIONS, []))
 
 
 @router.message(AccessForm.brands)
 async def access_brands(message: Message, state: FSMContext) -> None:
     if message.text in {"❌ Отмена", "⬅️ Назад"}:
         await state.set_state(AccessForm.role); await message.answer("Кем вы работаете?", reply_markup=role_menu()); return
-    names = ["ИП Дарья", "ИП Сангинова", "ООО ФРУНАТ", "ИП Рахматов Р.Д.", "ИП Рахматов Б.Д.", "ИП Ампукаев Д.Ч."]
+    names = PARTNER_ORGANIZATIONS
     selected = list((await state.get_data()).get("selected_brands", []))
     text = message.text.replace("✅ ", "").strip()
     if message.text in {"✅ Готово", "Готово"}:
@@ -227,12 +233,43 @@ async def request_start(message: Message, state: FSMContext) -> None:
     if not message.from_user:
         return
     async with session_factory() as session:
+        access = (await session.execute(select(AccessRequest).where(
+            AccessRequest.tg_id == message.from_user.id, AccessRequest.status == "approved"
+        ))).scalar_one_or_none()
+        organizations = [x.strip() for x in (access.brands if access else "").split(",") if x.strip()]
+        organizations = [x for x in organizations if x in PARTNER_ORGANIZATIONS]
         user = (await session.execute(select(User).where(User.tg_id == message.from_user.id))).scalar_one_or_none()
         products = []
         if user:
             products = list((await session.execute(
                 select(Product.name).where(Product.owner_user_id == user.id).order_by(Product.name)
             )).scalars().all())
+    if not organizations:
+        await message.answer("У вас нет подтверждённой организации для подачи заявки. Обратитесь к администратору.", reply_markup=partner_menu())
+        return
+    await state.set_state(RequestForm.organization)
+    await message.answer("Сначала выберите ИП/ООО, от имени которого отправляется заявка.", reply_markup=organization_menu(organizations))
+
+
+@router.message(RequestForm.organization)
+async def request_organization(message: Message, state: FSMContext) -> None:
+    if message.text == "❌ Отмена":
+        await state.clear(); await message.answer("Заявка отменена.", reply_markup=partner_menu()); return
+    if message.text == "⬅️ Назад":
+        await state.clear(); await message.answer("Выберите действие.", reply_markup=partner_menu()); return
+    async with session_factory() as session:
+        access = (await session.execute(select(AccessRequest).where(
+            AccessRequest.tg_id == message.from_user.id, AccessRequest.status == "approved"
+        ))).scalar_one_or_none()
+    organizations = [x.strip() for x in (access.brands if access else "").split(",") if x.strip()]
+    if message.text not in organizations or message.text not in PARTNER_ORGANIZATIONS:
+        await message.answer("Выберите только организацию, подтверждённую администратором.", reply_markup=organization_menu(organizations)); return
+    await state.update_data(organization=message.text)
+    async with session_factory() as session:
+        user = (await session.execute(select(User).where(User.tg_id == message.from_user.id))).scalar_one_or_none()
+        products = list((await session.execute(
+            select(Product.name).where(Product.owner_user_id == user.id).order_by(Product.name)
+        )).scalars().all()) if user else []
     await state.set_state(RequestForm.product)
     if products:
         await message.answer("Выберите сохранённый товар или добавьте новый.", reply_markup=product_menu(products))
@@ -337,7 +374,7 @@ async def request_confirm(message: Message, state: FSMContext) -> None:
             session.add(Product(owner_user_id=user.id, name=data["product"]))
         partner = (await session.execute(select(Partner).where(Partner.owner_user_id == user.id))).scalar_one_or_none()
         if partner is None:
-            partner = Partner(name=f"Партнёр {message.from_user.id}", owner_user_id=user.id, marketplaces="[]")
+            partner = Partner(name=f"{data.get('organization', 'Партнёр')} / {message.from_user.id}", owner_user_id=user.id, marketplaces="[]")
             session.add(partner); await session.flush()
         total = Decimal(data["units"] * data["weight"]) / Decimal(1000)
         request = DbRequest(
@@ -348,7 +385,7 @@ async def request_confirm(message: Message, state: FSMContext) -> None:
         )
         session.add(request); await session.flush(); request.number = f"З-{request.id:04d}"; await session.commit()
         access = (await session.execute(select(AccessRequest).where(AccessRequest.tg_id == message.from_user.id))).scalar_one_or_none()
-        partner_label = access.brands if access and access.brands else partner.name
+        partner_label = data.get("organization") or (access.brands if access and access.brands else partner.name)
         row = [request.number, datetime.now().isoformat(timespec="minutes"), partner_label, partner.id, message.from_user.full_name,
                data["marketplace"], data["product"], "", data["weight"], data["units"], float(total), "", "", "", "", "", "", "", "В очереди", "Нет", "Нет", "Нет", "Нет", "", data.get("comment") or "", datetime.now().isoformat(timespec="minutes"), "", "", "", "", "Новая заявка", message.from_user.full_name]
         await append_request(row)
