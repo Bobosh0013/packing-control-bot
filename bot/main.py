@@ -416,14 +416,10 @@ async def request_confirm(message: Message, state: FSMContext) -> None:
         session.add(request); await session.flush(); request.number = f"З-{request.id:04d}"; await session.commit()
         access = (await session.execute(select(AccessRequest).where(AccessRequest.tg_id == message.from_user.id))).scalar_one_or_none()
         partner_label = data.get("organization") or (access.brands if access and access.brands else partner.name)
-        row = [request.number, datetime.now().isoformat(timespec="minutes"), data.get("organization") or partner_label, partner.id, message.from_user.full_name,
-               data["marketplace"], data["product"], "", data["weight"], data["units"], float(total), "", "", "", "", "", "", "", "На проверке", "Нет", "Нет", "Нет", "Нет", "", data.get("comment") or "", datetime.now().isoformat(timespec="minutes"), "", "", "", "", "Новая заявка", message.from_user.full_name]
-        sheet_saved = await append_request(row)
         for admin_id in settings.admin_ids:
             try:
                 keyboard = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="✅ Принять в очередь", callback_data=f"approve:{request.id}"), InlineKeyboardButton(text="❌ Отклонить", callback_data=f"reject:{request.id}")]])
-                sheet_note = "" if sheet_saved else "\n⚠️ Таблица не подтвердила запись — проверьте URL/секрет Apps Script."
-                await message.bot.send_message(admin_id, f"📋 Новая заявка {request.number}\nОрганизация: {data.get('organization', 'Не указано')}\nКто подаёт: {message.from_user.full_name} ({data.get('role', 'Менеджер')})\nТовар: {request.product_name}\nФасовка: {request.weight_category_g} г\nКоличество: {request.units_count} шт.\nПлан: {request.total_kg} кг\nМаркетплейс: {request.marketplace}\n\nЗаявка ожидает вашей проверки.{sheet_note}", reply_markup=keyboard)
+                await message.bot.send_message(admin_id, f"📋 Новая заявка {request.number}\nОрганизация: {data.get('organization', 'Не указано')}\nКто подаёт: {message.from_user.full_name} ({data.get('role', 'Менеджер')})\nТовар: {request.product_name}\nФасовка: {request.weight_category_g} г\nКоличество: {request.units_count} шт.\nПлан: {request.total_kg} кг\nМаркетплейс: {request.marketplace}\n\nЗаявка ожидает вашей проверки.", reply_markup=keyboard)
             except Exception:
                 logging.exception("Не удалось уведомить администратора")
     await state.clear(); await message.answer(f"📨 Заявка {request.number} отправлена администратору на проверку. После принятия вы получите уведомление.", reply_markup=partner_menu())
@@ -438,8 +434,22 @@ async def approve_request(callback: CallbackQuery) -> None:
         request = await session.get(DbRequest, request_id)
         if request is None:
             await callback.answer("Заявка не найдена", show_alert=True); return
-        request.status = RequestStatus.IN_QUEUE; request.accepted_at = datetime.now(timezone.utc); await session.commit()
         user = await session.get(User, request.created_by_user_id)
+        partner = await session.get(Partner, request.partner_id)
+        if user is None or partner is None:
+            await callback.answer("Не найден партнёр заявки", show_alert=True); return
+        organization = (partner.name.split(" / ", 1)[0] if partner.name else "Не указано")
+        now = datetime.now().isoformat(timespec="minutes")
+        row = [request.number, now, organization, partner.id, user.fio or str(user.tg_id),
+               request.marketplace, request.product_name, "", request.weight_category_g, request.units_count,
+               float(request.total_kg), "", "", "", "", "", "", "", "В очереди", "Нет", "Нет", "Нет", "Нет", "",
+               request.comment or "", now, "", "", "", "", "Заявка принята", user.fio or str(user.tg_id)]
+        if not await append_request(row):
+            await callback.answer("Таблица не подтвердила запись. Проверьте Apps Script и секрет.", show_alert=True)
+            return
+        request.status = RequestStatus.IN_QUEUE
+        request.accepted_at = datetime.now(timezone.utc)
+        await session.commit()
     if user:
         try:
             await callback.bot.send_message(user.tg_id, f"✅ Заявка {request.number} принята в очередь.")
