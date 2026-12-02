@@ -369,6 +369,10 @@ async def request_comment(message: Message, state: FSMContext) -> None:
 async def request_confirm(message: Message, state: FSMContext) -> None:
     if message.text == "❌ Отмена":
         await state.clear(); await message.answer("Заявка отменена.", reply_markup=partner_menu()); return
+    if message.text == "⬅️ Назад":
+        await state.set_state(RequestForm.comment)
+        await message.answer("Вернулись к примечанию. Напишите примечание или нажмите «⏭ Пропустить».", reply_markup=comment_menu())
+        return
     if message.text != "✅ Утверждено / Подтвердить":
         await message.answer("Нажмите кнопку «✅ Утверждено / Подтвердить».", reply_markup=confirm_menu()); return
     data = await state.get_data()
