@@ -9,8 +9,7 @@ def partner_menu() -> ReplyKeyboardMarkup:
 def admin_menu() -> ReplyKeyboardMarkup:
     return ReplyKeyboardMarkup(keyboard=[
         [KeyboardButton(text="🛠 Админ-панель")],
-        [KeyboardButton(text="📋 Принять заявку"), KeyboardButton(text="⏳ Очередь")],
-        [KeyboardButton(text="📦 Грузоместа"), KeyboardButton(text="📸 Фотоотчёты")],
+        [KeyboardButton(text="⏳ Очередь"), KeyboardButton(text="📦 Грузоместа")],
         [KeyboardButton(text="📊 Сводка"), KeyboardButton(text="❓ Помощь")],
     ], resize_keyboard=True)
 

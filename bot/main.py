@@ -192,7 +192,10 @@ async def help_command(message: Message) -> None:
     else:
         contact = "ссылка администратора ещё не настроена"
     await message.answer(
-        "<b>Помощь</b>\n\nУкажите номер заявки и подробно опишите проблему. Для спора приложите фото, видео или документ.\n\n"
+        "<b>Помощь</b>\n\n"
+        "Если вопрос относится к заявке, укажите её номер и подробно опишите проблему.\n"
+        "Фото и спорные ситуации отправляйте в рабочую группу по правилам из справочника таблицы.\n\n"
+        "Чтобы сбросить текущий шаг и начать заново, нажмите /start.\n\n"
         f"Администратор: {contact}", parse_mode="HTML"
     )
 
@@ -376,11 +379,11 @@ async def reject_request(callback: CallbackQuery) -> None:
     await callback.message.edit_reply_markup(reply_markup=None); await callback.answer("Заявка отправлена на уточнение")
 
 
-@router.message(F.text.in_({"🛠 Админ-панель", "📋 Принять заявку", "⏳ Очередь", "📦 Грузоместа", "📸 Фотоотчёты", "📊 Сводка"}))
+@router.message(F.text.in_({"🛠 Админ-панель", "⏳ Очередь", "📦 Грузоместа", "📊 Сводка"}))
 async def admin_actions(message: Message) -> None:
     if not is_admin(message):
         await message.answer("Этот раздел доступен только администратору."); return
-    await message.answer("<b>Админ-панель</b>\n\nЗдесь будут заявки партнёров, очередь, приёмка с фото, фасовка, грузоместа и месячные сводки.", parse_mode="HTML", reply_markup=admin_menu())
+    await message.answer("<b>Админ-панель</b>\n\nЗдесь находятся очередь, грузоместа и месячная сводка. Новые заявки автоматически попадают в очередь.", parse_mode="HTML", reply_markup=admin_menu())
 
 
 async def main() -> None:

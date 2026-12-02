@@ -1,5 +1,4 @@
 const SHEET_NAME = 'Заявки';
-const AUDIT_NAME = 'Аудит';
 const SECRET = 'CHANGE_THIS_LONG_SECRET';
 
 function doPost(e) {
@@ -9,7 +8,6 @@ function doPost(e) {
     const book = SpreadsheetApp.getActiveSpreadsheet();
     if (data.action === 'append_request') {
       book.getSheetByName(SHEET_NAME).appendRow(data.row || []);
-      book.getSheetByName(AUDIT_NAME).appendRow([new Date(), 'Telegram bot', 'Создание заявки', data.row && data.row[0] || '', 'Записано через Apps Script']);
       return json({ok: true});
     }
     return json({ok: false, error: 'unknown_action'});
