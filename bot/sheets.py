@@ -44,3 +44,22 @@ async def append_request(row: list[object]) -> bool:
     except Exception:
         logger.exception("Не удалось записать заявку в Google Таблицу")
         return False
+
+
+async def list_organizations(fallback: list[str]) -> list[str]:
+    """Return partner sheet names from Google Sheets, with a safe local fallback."""
+    if settings.sheets_webhook_url and not settings.sheets_webhook_url.startswith("PASTE_"):
+        try:
+            async with aiohttp.ClientSession() as client:
+                async with client.post(
+                    settings.sheets_webhook_url,
+                    json={"secret": settings.sheets_webhook_secret, "action": "list_organizations"},
+                    timeout=20,
+                ) as response:
+                    payload = await response.json(content_type=None)
+                    names = payload.get("organizations", []) if payload.get("ok") else []
+                    if names:
+                        return [str(name) for name in names]
+        except Exception:
+            logger.exception("Не удалось получить список организаций через Apps Script")
+    return fallback

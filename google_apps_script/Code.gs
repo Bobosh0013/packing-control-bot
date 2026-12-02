@@ -10,6 +10,13 @@ function doPost(e) {
       book.getSheetByName(SHEET_NAME).appendRow(data.row || []);
       return json({ok: true});
     }
+    if (data.action === 'list_organizations') {
+      const reserved = ['Дашборд', 'Заявки', 'Справочник'];
+      const organizations = book.getSheets()
+        .map(sheet => sheet.getName())
+        .filter(name => reserved.indexOf(name) === -1 && (name.indexOf('ИП ') === 0 || name.indexOf('ООО ') === 0));
+      return json({ok: true, organizations: organizations});
+    }
     return json({ok: false, error: 'unknown_action'});
   } catch (error) {
     return json({ok: false, error: String(error)});

@@ -15,7 +15,7 @@ from bot.config import load_settings
 from bot.db import get_session, init_database, session_factory
 from bot.menu import access_submit_menu, admin_menu, comment_menu, confirm_menu, contact_menu, form_menu, marketplace_menu, organization_menu, partner_menu, partner_menu_for_access, product_menu, regulation_menu, role_menu, weight_menu
 from bot.models import AccessRequest, Partner, Product, Request as DbRequest, RequestStatus, User
-from bot.sheets import append_request
+from bot.sheets import append_request, list_organizations
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(message)s")
 router = Router()
@@ -26,6 +26,9 @@ PARTNER_ORGANIZATIONS = [
     "ИП Дарья", "ИП Сангинова", "ООО ФРУНАТ", "ИП Рахматов Р.Д.",
     "ИП Рахматов Б.Д.", "ИП Ампукаев Д.Ч.", "ИП Мардонов А.",
 ]
+
+async def available_organizations() -> list[str]:
+    return await list_organizations(PARTNER_ORGANIZATIONS)
 
 
 class RequestForm(StatesGroup):
@@ -62,6 +65,11 @@ async def show_regulation(message: Message) -> None:
         "• Недовес или перевес сохраняется в истории и отправляется партнёру.\n"
         "• Спор открывается через кнопку помощи с номером заявки и причиной.\n"
         "• Фото приёмки, фасовки и готовых коробок сохраняются к заявке.\n\n"
+        "<b>Приёмка и доставка на склад</b>\n"
+        "Адрес: Калужское шоссе, 22-й километр, 10с32, Фуд-сити (Терминал).\n"
+        "Въезд: КПП 10. Для пропуска заранее согласуйте доставку с Бободжоном.\n"
+        "До отправки обязательно сообщите марку и государственный номер машины.\n"
+        "Контакт склада: Бободжон, +7 922 515 14 36.\n\n"
         "При проблеме с ботом нажмите «Помощь» и напишите администратору.",
         parse_mode="HTML", reply_markup=regulation_menu(),
     )
@@ -131,14 +139,15 @@ async def access_role(message: Message, state: FSMContext) -> None:
         await state.update_data(role=role); await state.set_state(AccessForm.brands)
     else:
         await state.update_data(role=role); await state.set_state(AccessForm.brands)
-    await message.answer("Выберите ИП/ООО, под которыми вы работаете. Можно выбрать несколько.", reply_markup=partner_menu_for_access(PARTNER_ORGANIZATIONS, []))
+    organizations = await available_organizations()
+    await message.answer("Выберите ИП/ООО, под которыми вы работаете. Можно выбрать несколько.", reply_markup=partner_menu_for_access(organizations, []))
 
 
 @router.message(AccessForm.brands)
 async def access_brands(message: Message, state: FSMContext) -> None:
     if message.text in {"❌ Отмена", "⬅️ Назад"}:
         await state.set_state(AccessForm.role); await message.answer("Кем вы работаете?", reply_markup=role_menu()); return
-    names = PARTNER_ORGANIZATIONS
+    names = await available_organizations()
     selected = list((await state.get_data()).get("selected_brands", []))
     text = message.text.replace("✅ ", "").strip()
     if message.text in {"✅ Готово", "Готово"}:
@@ -154,8 +163,13 @@ async def access_brands(message: Message, state: FSMContext) -> None:
 
 @router.message(AccessForm.phone)
 async def access_phone(message: Message, state: FSMContext) -> None:
-    if message.text in {"❌ Отмена", "⬅️ Назад"}:
+    if message.text == "❌ Отмена":
         await state.clear(); await message.answer("Запрос отменён."); return
+    if message.text == "⬅️ Назад":
+        data = await state.get_data()
+        selected = [x.strip() for x in data.get("brands", "").split(",") if x.strip()]
+        await state.set_state(AccessForm.brands)
+        await message.answer("Измените список организаций или нажмите «✅ Готово».", reply_markup=partner_menu_for_access(await available_organizations(), selected)); return
     if message.text not in {"📨 Отправить", "Отправить"}:
         await message.answer("Нажмите кнопку «📨 Отправить».", reply_markup=access_submit_menu()); return
     data = await state.get_data()
@@ -218,6 +232,8 @@ async def help_command(message: Message) -> None:
         "<b>Помощь</b>\n\n"
         "Если вопрос относится к заявке, укажите её номер и подробно опишите проблему.\n"
         "Фото и спорные ситуации отправляйте в рабочую группу по правилам из справочника таблицы.\n\n"
+        "Для доставки: Калужское шоссе, 22-й километр, 10с32, Фуд-сити (Терминал), КПП 10.\n"
+        "До отправки согласуйте доставку и передайте марку и номер машины администратору: Бободжон, +7 922 515 14 36.\n\n"
         "Чтобы сбросить текущий шаг и начать заново, нажмите /start.\n\n"
         f"Администратор: {contact}", parse_mode="HTML"
     )
@@ -237,7 +253,7 @@ async def request_start(message: Message, state: FSMContext) -> None:
             AccessRequest.tg_id == message.from_user.id, AccessRequest.status == "approved"
         ))).scalar_one_or_none()
         organizations = [x.strip() for x in (access.brands if access else "").split(",") if x.strip()]
-        organizations = [x for x in organizations if x in PARTNER_ORGANIZATIONS]
+        organizations = [x for x in organizations if x in await available_organizations()]
         user = (await session.execute(select(User).where(User.tg_id == message.from_user.id))).scalar_one_or_none()
         products = []
         if user:
@@ -262,7 +278,7 @@ async def request_organization(message: Message, state: FSMContext) -> None:
             AccessRequest.tg_id == message.from_user.id, AccessRequest.status == "approved"
         ))).scalar_one_or_none()
     organizations = [x.strip() for x in (access.brands if access else "").split(",") if x.strip()]
-    if message.text not in organizations or message.text not in PARTNER_ORGANIZATIONS:
+    if message.text not in organizations or message.text not in await available_organizations():
         await message.answer("Выберите только организацию, подтверждённую администратором.", reply_markup=organization_menu(organizations)); return
     await state.update_data(organization=message.text)
     async with session_factory() as session:
