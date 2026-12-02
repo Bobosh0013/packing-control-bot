@@ -17,6 +17,12 @@ def admin_menu() -> ReplyKeyboardMarkup:
 def form_menu() -> ReplyKeyboardMarkup:
     return ReplyKeyboardMarkup(keyboard=[[KeyboardButton(text="⬅️ Назад"), KeyboardButton(text="❌ Отмена")]], resize_keyboard=True)
 
+def product_menu(products: list[str]) -> ReplyKeyboardMarkup:
+    rows = [[KeyboardButton(text=name)] for name in products]
+    rows.append([KeyboardButton(text="➕ Новый товар")])
+    rows.append([KeyboardButton(text="⬅️ Назад"), KeyboardButton(text="❌ Отмена")])
+    return ReplyKeyboardMarkup(keyboard=rows, resize_keyboard=True)
+
 def marketplace_menu() -> ReplyKeyboardMarkup:
     return ReplyKeyboardMarkup(keyboard=[
         [KeyboardButton(text="Ozon"), KeyboardButton(text="WB")],

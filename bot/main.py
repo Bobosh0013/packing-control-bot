@@ -13,8 +13,8 @@ from decimal import Decimal
 
 from bot.config import load_settings
 from bot.db import get_session, init_database, session_factory
-from bot.menu import admin_menu, comment_menu, confirm_menu, contact_menu, form_menu, marketplace_menu, partner_menu, regulation_menu, weight_menu
-from bot.models import AccessRequest, Partner, Request as DbRequest, RequestStatus, User
+from bot.menu import admin_menu, comment_menu, confirm_menu, contact_menu, form_menu, marketplace_menu, partner_menu, product_menu, regulation_menu, weight_menu
+from bot.models import AccessRequest, Partner, Product, Request as DbRequest, RequestStatus, User
 from bot.sheets import append_request
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(message)s")
@@ -204,15 +204,34 @@ async def status_command(message: Message) -> None:
 
 @router.message(F.text == "📋 Подать заявку")
 async def request_start(message: Message, state: FSMContext) -> None:
+    if not message.from_user:
+        return
+    async with session_factory() as session:
+        user = (await session.execute(select(User).where(User.tg_id == message.from_user.id))).scalar_one_or_none()
+        products = []
+        if user:
+            products = list((await session.execute(
+                select(Product.name).where(Product.owner_user_id == user.id).order_by(Product.name)
+            )).scalars().all())
     await state.set_state(RequestForm.product)
-    await message.answer("Введите название товара. Для нового товара напишите название от руки.", reply_markup=form_menu())
+    if products:
+        await message.answer("Выберите сохранённый товар или добавьте новый.", reply_markup=product_menu(products))
+    else:
+        await message.answer("Введите название товара впервые. В следующий раз он появится кнопкой.", reply_markup=form_menu())
 
 
 @router.message(RequestForm.product)
 async def request_product(message: Message, state: FSMContext) -> None:
     if message.text in {"❌ Отмена", "⬅️ Назад"}:
         await state.clear(); await message.answer("Заявка отменена.", reply_markup=admin_menu() if is_admin(message) else partner_menu()); return
-    await state.update_data(product=message.text.strip()); await state.set_state(RequestForm.marketplace)
+    if message.text == "➕ Новый товар":
+        await message.answer("Введите название нового товара.", reply_markup=form_menu())
+        return
+    product = message.text.strip()
+    if not product:
+        await message.answer("Название товара не может быть пустым.", reply_markup=form_menu())
+        return
+    await state.update_data(product=product); await state.set_state(RequestForm.marketplace)
     await message.answer("Выберите маркетплейс.", reply_markup=marketplace_menu())
 
 
@@ -291,6 +310,11 @@ async def request_confirm(message: Message, state: FSMContext) -> None:
         if user is None:
             user = User(tg_id=message.from_user.id, role="partner_manager", fio=message.from_user.full_name)
             session.add(user); await session.flush()
+        existing_product = (await session.execute(select(Product).where(
+            Product.owner_user_id == user.id, Product.name == data["product"]
+        ))).scalar_one_or_none()
+        if existing_product is None:
+            session.add(Product(owner_user_id=user.id, name=data["product"]))
         partner = (await session.execute(select(Partner).where(Partner.owner_user_id == user.id))).scalar_one_or_none()
         if partner is None:
             partner = Partner(name=f"Партнёр {message.from_user.id}", owner_user_id=user.id, marketplaces="[]")
@@ -303,8 +327,10 @@ async def request_confirm(message: Message, state: FSMContext) -> None:
             comment=data.get("comment"),
         )
         session.add(request); await session.flush(); request.number = f"З-{request.id:04d}"; await session.commit()
-        row = [request.number, datetime.now().isoformat(timespec="minutes"), partner.name, partner.id, message.from_user.full_name,
-               data["marketplace"], data["product"], "", data["weight"], data["units"], float(total), "", "", "", "", "", "", "", "На согласовании", "Нет", "Нет", "Нет", "Нет", "", data.get("comment") or "", datetime.now().isoformat(timespec="minutes"), "", "", "", "", "Новая заявка", message.from_user.full_name]
+        access = (await session.execute(select(AccessRequest).where(AccessRequest.tg_id == message.from_user.id))).scalar_one_or_none()
+        partner_label = access.brands if access and access.brands else partner.name
+        row = [request.number, datetime.now().isoformat(timespec="minutes"), partner_label, partner.id, message.from_user.full_name,
+               data["marketplace"], data["product"], "", data["weight"], data["units"], float(total), "", "", "", "", "", "", "", "В очереди", "Нет", "Нет", "Нет", "Нет", "", data.get("comment") or "", datetime.now().isoformat(timespec="minutes"), "", "", "", "", "Новая заявка", message.from_user.full_name]
         await append_request(row)
         for admin_id in settings.admin_ids:
             try:
