@@ -20,6 +20,7 @@ class Role(StrEnum):
 
 class RequestStatus(StrEnum):
     DRAFT = "DRAFT"
+    PENDING_APPROVAL = "PENDING_APPROVAL"
     NEEDS_ACTION = "NEEDS_ACTION"
     IN_QUEUE = "IN_QUEUE"
     IN_WORK = "IN_WORK"

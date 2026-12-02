@@ -376,7 +376,7 @@ async def request_comment(message: Message, state: FSMContext) -> None:
     brands = profile.brands if profile else "Не указано"
     await state.update_data(role=role, brands=brands)
     await message.answer(
-        f"<b>Предпросмотр заявки</b>\n\nКто подаёт: {message.from_user.full_name} — {role}\nИП/ООО/бренд: {brands}\nТовар: {data['product']}\nМаркетплейс: {data['marketplace']}\nФасовка: {data['weight']} г\nКоличество: {data['units']} шт.\nПлан: {total:.2f} кг\n\nПроверьте данные и нажмите кнопку подтверждения.",
+        f"<b>Предпросмотр заявки</b>\n\nКто подаёт: {message.from_user.full_name} — {role}\nОрганизация заявки: {data.get('organization', 'Не указано')}\nТовар: {data['product']}\nМаркетплейс: {data['marketplace']}\nФасовка: {data['weight']} г\nКоличество: {data['units']} шт.\nПлан: {total:.2f} кг\n\nПроверьте данные и нажмите кнопку подтверждения.",
         parse_mode="HTML", reply_markup=confirm_menu()
     )
 
@@ -410,21 +410,23 @@ async def request_confirm(message: Message, state: FSMContext) -> None:
         request = DbRequest(
             number="TEMP", partner_id=partner.id, created_by_user_id=user.id,
             product_name=data["product"], weight_category_g=data["weight"], units_count=data["units"],
-            total_kg=total, marketplace=data["marketplace"], status=RequestStatus.IN_QUEUE,
+            total_kg=total, marketplace=data["marketplace"], status=RequestStatus.PENDING_APPROVAL,
             comment=data.get("comment"),
         )
         session.add(request); await session.flush(); request.number = f"З-{request.id:04d}"; await session.commit()
         access = (await session.execute(select(AccessRequest).where(AccessRequest.tg_id == message.from_user.id))).scalar_one_or_none()
         partner_label = data.get("organization") or (access.brands if access and access.brands else partner.name)
-        row = [request.number, datetime.now().isoformat(timespec="minutes"), partner_label, partner.id, message.from_user.full_name,
-               data["marketplace"], data["product"], "", data["weight"], data["units"], float(total), "", "", "", "", "", "", "", "В очереди", "Нет", "Нет", "Нет", "Нет", "", data.get("comment") or "", datetime.now().isoformat(timespec="minutes"), "", "", "", "", "Новая заявка", message.from_user.full_name]
-        await append_request(row)
+        row = [request.number, datetime.now().isoformat(timespec="minutes"), data.get("organization") or partner_label, partner.id, message.from_user.full_name,
+               data["marketplace"], data["product"], "", data["weight"], data["units"], float(total), "", "", "", "", "", "", "", "На проверке", "Нет", "Нет", "Нет", "Нет", "", data.get("comment") or "", datetime.now().isoformat(timespec="minutes"), "", "", "", "", "Новая заявка", message.from_user.full_name]
+        sheet_saved = await append_request(row)
         for admin_id in settings.admin_ids:
             try:
-                await message.bot.send_message(admin_id, f"📋 Новая заявка {request.number}\nИП/бренд: {data.get('brands', 'Не указано')}\nМенеджер: {message.from_user.full_name} ({data.get('role', 'Менеджер')})\nТовар: {request.product_name}\nФасовка: {request.weight_category_g} г\nКоличество: {request.units_count} шт.\nПлан: {request.total_kg} кг\nМаркетплейс: {request.marketplace}")
+                keyboard = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="✅ Принять в очередь", callback_data=f"approve:{request.id}"), InlineKeyboardButton(text="❌ Отклонить", callback_data=f"reject:{request.id}")]])
+                sheet_note = "" if sheet_saved else "\n⚠️ Таблица не подтвердила запись — проверьте URL/секрет Apps Script."
+                await message.bot.send_message(admin_id, f"📋 Новая заявка {request.number}\nОрганизация: {data.get('organization', 'Не указано')}\nКто подаёт: {message.from_user.full_name} ({data.get('role', 'Менеджер')})\nТовар: {request.product_name}\nФасовка: {request.weight_category_g} г\nКоличество: {request.units_count} шт.\nПлан: {request.total_kg} кг\nМаркетплейс: {request.marketplace}\n\nЗаявка ожидает вашей проверки.{sheet_note}", reply_markup=keyboard)
             except Exception:
                 logging.exception("Не удалось уведомить администратора")
-    await state.clear(); await message.answer(f"✅ Заявка {request.number} автоматически принята в очередь.", reply_markup=partner_menu())
+    await state.clear(); await message.answer(f"📨 Заявка {request.number} отправлена администратору на проверку. После принятия вы получите уведомление.", reply_markup=partner_menu())
 
 
 @router.callback_query(F.data.startswith("approve:"))
@@ -493,6 +495,17 @@ async def summary_command(message: Message) -> None:
 async def admin_actions(message: Message) -> None:
     if not is_admin(message):
         await message.answer("Этот раздел доступен только администратору."); return
+    if message.text == "📋 Принять заявку":
+        async with session_factory() as session:
+            requests = list((await session.execute(
+                select(DbRequest).where(DbRequest.status == RequestStatus.PENDING_APPROVAL).order_by(DbRequest.created_at, DbRequest.id)
+            )).scalars().all())
+        if not requests:
+            await message.answer("📋 Новых заявок на проверку нет.", reply_markup=admin_menu()); return
+        for item in requests:
+            keyboard = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="✅ Принять в очередь", callback_data=f"approve:{item.id}"), InlineKeyboardButton(text="❌ Отклонить", callback_data=f"reject:{item.id}")]])
+            await message.answer(f"📋 <b>{item.number}</b>\nТовар: {item.product_name}\nФасовка: {item.weight_category_g} г\nКоличество: {item.units_count} шт.\nПлан: {item.total_kg} кг\n\nЗаявка ожидает проверки.", parse_mode="HTML", reply_markup=keyboard)
+        return
     if message.text == "⏳ Очередь":
         async with session_factory() as session:
             requests = list((await session.execute(
@@ -504,8 +517,6 @@ async def admin_actions(message: Message) -> None:
         for position, item in enumerate(requests, 1):
             lines.append(f"{position}. <b>{item.number}</b> — {item.product_name}, {item.weight_category_g} г × {item.units_count} шт. = {item.total_kg} кг")
         await message.answer("\n".join(lines), parse_mode="HTML", reply_markup=admin_menu()); return
-    if message.text == "📋 Принять заявку":
-        await message.answer("Новые заявки уже автоматически попадают в очередь. Откройте «⏳ Очередь», чтобы увидеть их по порядку поступления.", reply_markup=admin_menu()); return
     await message.answer("<b>Админ-панель</b>\n\nЗдесь находятся очередь, грузоместа и месячная сводка. Новые заявки автоматически попадают в очередь.", parse_mode="HTML", reply_markup=admin_menu())
 
 
