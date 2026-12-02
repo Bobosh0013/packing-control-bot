@@ -445,7 +445,7 @@ async def approve_request(callback: CallbackQuery) -> None:
                float(request.total_kg), "", "", "", "", "", "", "", "В очереди", "Нет", "Нет", "Нет", "Нет", "",
                request.comment or "", now, "", "", "", "", "Заявка принята", user.fio or str(user.tg_id)]
         if not await append_request(row):
-            await callback.answer("Таблица не подтвердила запись. Проверьте Apps Script и секрет.", show_alert=True)
+            await callback.answer("Google Таблица не подтвердила запись. Проверьте доступ сервисного аккаунта и JSON-файл.", show_alert=True)
             return
         request.status = RequestStatus.IN_QUEUE
         request.accepted_at = datetime.now(timezone.utc)
