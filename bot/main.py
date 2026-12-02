@@ -279,8 +279,18 @@ async def request_organization(message: Message, state: FSMContext) -> None:
 
 @router.message(RequestForm.product)
 async def request_product(message: Message, state: FSMContext) -> None:
-    if message.text in {"❌ Отмена", "⬅️ Назад"}:
+    if message.text == "❌ Отмена":
         await state.clear(); await message.answer("Заявка отменена.", reply_markup=admin_menu() if is_admin(message) else partner_menu()); return
+    if message.text == "⬅️ Назад":
+        data = await state.get_data()
+        organizations = [data.get("organization")] if data.get("organization") else []
+        async with session_factory() as session:
+            access = (await session.execute(select(AccessRequest).where(
+                AccessRequest.tg_id == message.from_user.id, AccessRequest.status == "approved"
+            ))).scalar_one_or_none()
+        organizations = [x.strip() for x in (access.brands if access else "").split(",") if x.strip()]
+        await state.set_state(RequestForm.organization)
+        await message.answer("Выберите ИП/ООО для заявки.", reply_markup=organization_menu(organizations)); return
     if message.text == "➕ Новый товар":
         await message.answer("Введите название нового товара.", reply_markup=form_menu())
         return
