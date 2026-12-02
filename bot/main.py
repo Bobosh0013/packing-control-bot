@@ -13,7 +13,7 @@ from decimal import Decimal
 
 from bot.config import load_settings
 from bot.db import get_session, init_database, session_factory
-from bot.menu import admin_menu, comment_menu, confirm_menu, contact_menu, form_menu, marketplace_menu, partner_menu, product_menu, regulation_menu, weight_menu
+from bot.menu import access_submit_menu, admin_menu, comment_menu, confirm_menu, contact_menu, form_menu, marketplace_menu, partner_menu, partner_menu_for_access, product_menu, regulation_menu, role_menu, weight_menu
 from bot.models import AccessRequest, Partner, Product, Request as DbRequest, RequestStatus, User
 from bot.sheets import append_request
 
@@ -110,31 +110,48 @@ async def access_fio(message: Message, state: FSMContext) -> None:
     if message.text in {"❌ Отмена", "⬅️ Назад"}:
         await state.clear(); await message.answer("Запрос отменён."); return
     await state.update_data(fio=message.text.strip()); await state.set_state(AccessForm.role)
-    await message.answer("Кем вы работаете: владелец, менеджер или другая роль?", reply_markup=form_menu())
+    await message.answer("Кем вы работаете? Выберите роль или нажмите «Другая роль».", reply_markup=role_menu())
 
 
 @router.message(AccessForm.role)
 async def access_role(message: Message, state: FSMContext) -> None:
     if message.text in {"❌ Отмена", "⬅️ Назад"}:
         await state.set_state(AccessForm.fio); await message.answer("Введите имя.", reply_markup=form_menu()); return
-    await state.update_data(role=message.text.strip()); await state.set_state(AccessForm.brands)
-    await message.answer("Напишите ИП, ООО или бренд. Если брендов несколько, перечислите через запятую.", reply_markup=form_menu())
+    if message.text == "Другая роль":
+        await message.answer("Напишите вашу роль.", reply_markup=form_menu())
+        return
+    role = message.text.strip()
+    if role not in {"Владелец", "Менеджер"}:
+        await state.update_data(role=role); await state.set_state(AccessForm.brands)
+    else:
+        await state.update_data(role=role); await state.set_state(AccessForm.brands)
+    await message.answer("Выберите ИП/ООО, под которыми вы работаете. Можно выбрать несколько.", reply_markup=partner_menu_for_access(["ИП Дарья", "ИП Сангинова", "ООО ФРУНАТ", "ИП Рахматов Р.Д.", "ИП Рахматов Б.Д.", "ИП Ампукаев Д.Ч."], []))
 
 
 @router.message(AccessForm.brands)
 async def access_brands(message: Message, state: FSMContext) -> None:
     if message.text in {"❌ Отмена", "⬅️ Назад"}:
-        await state.set_state(AccessForm.role); await message.answer("Кем вы работаете: владелец, менеджер или другая роль?", reply_markup=form_menu()); return
-    await state.update_data(brands=message.text.strip()); await state.set_state(AccessForm.phone)
-    await message.answer("Проверьте данные и напишите «Отправить».", reply_markup=form_menu())
+        await state.set_state(AccessForm.role); await message.answer("Кем вы работаете?", reply_markup=role_menu()); return
+    names = ["ИП Дарья", "ИП Сангинова", "ООО ФРУНАТ", "ИП Рахматов Р.Д.", "ИП Рахматов Б.Д.", "ИП Ампукаев Д.Ч."]
+    selected = list((await state.get_data()).get("selected_brands", []))
+    text = message.text.replace("✅ ", "").strip()
+    if text == "✅ Готово":
+        if not selected:
+            await message.answer("Выберите хотя бы одну организацию.", reply_markup=partner_menu_for_access(names, selected)); return
+        await state.update_data(brands=", ".join(selected)); await state.set_state(AccessForm.phone)
+        await message.answer("Проверьте данные и нажмите кнопку «📨 Отправить».", reply_markup=access_submit_menu()); return
+    if text in names and text not in selected:
+        selected.append(text); await state.update_data(selected_brands=selected)
+        await message.answer("Выбрано: " + ", ".join(selected) + "\nВыберите ещё организацию или нажмите «✅ Готово».", reply_markup=partner_menu_for_access(names, selected)); return
+    await message.answer("Выберите организацию кнопкой.", reply_markup=partner_menu_for_access(names, selected))
 
 
 @router.message(AccessForm.phone)
 async def access_phone(message: Message, state: FSMContext) -> None:
     if message.text in {"❌ Отмена", "⬅️ Назад"}:
         await state.clear(); await message.answer("Запрос отменён."); return
-    if message.text != "Отправить":
-        await message.answer("Напишите «Отправить» или нажмите «Отмена».", reply_markup=form_menu()); return
+    if message.text not in {"📨 Отправить", "Отправить"}:
+        await message.answer("Нажмите кнопку «📨 Отправить».", reply_markup=access_submit_menu()); return
     data = await state.get_data()
     async with session_factory() as session:
         request = (await session.execute(select(AccessRequest).where(AccessRequest.tg_id == message.from_user.id))).scalar_one_or_none()
@@ -205,7 +222,7 @@ async def status_command(message: Message) -> None:
     await message.answer(f"Бот «{settings.app_name}» работает: {datetime.now():%d.%m.%Y %H:%M}.")
 
 
-@router.message(F.text == "📋 Подать заявку")
+@router.message(F.text.in_({"📤 Отправить заявку", "📋 Подать заявку"}))
 async def request_start(message: Message, state: FSMContext) -> None:
     if not message.from_user:
         return
@@ -379,10 +396,49 @@ async def reject_request(callback: CallbackQuery) -> None:
     await callback.message.edit_reply_markup(reply_markup=None); await callback.answer("Заявка отправлена на уточнение")
 
 
-@router.message(F.text.in_({"🛠 Админ-панель", "⏳ Очередь", "📦 Грузоместа", "📊 Сводка"}))
+@router.message(F.text == "⏳ Проверить очередь")
+async def partner_queue(message: Message) -> None:
+    if not message.from_user:
+        return
+    async with session_factory() as session:
+        user = (await session.execute(select(User).where(User.tg_id == message.from_user.id))).scalar_one_or_none()
+        requests = []
+        if user:
+            partner = (await session.execute(select(Partner).where(Partner.owner_user_id == user.id))).scalar_one_or_none()
+            if partner:
+                requests = list((await session.execute(
+                    select(DbRequest).where(DbRequest.partner_id == partner.id, DbRequest.status == RequestStatus.IN_QUEUE).order_by(DbRequest.created_at, DbRequest.id)
+                )).scalars().all())
+    if not requests:
+        await message.answer("⏳ Ваших заявок в очереди сейчас нет.", reply_markup=partner_menu()); return
+    await message.answer("\n".join(["<b>⏳ Ваши заявки в очереди</b>", *[
+        f"• {item.number}: {item.product_name}, {item.weight_category_g} г × {item.units_count} шт. = {item.total_kg} кг"
+        for item in requests
+    ]]), parse_mode="HTML", reply_markup=partner_menu())
+
+
+@router.message(F.text == "📊 Сводка")
+async def summary_command(message: Message) -> None:
+    await message.answer("📊 Сводка будет сформирована по вашим заявкам: товар, фасовка, количество, плановый/фактический вес и сумма услуги.", reply_markup=admin_menu() if is_admin(message) else partner_menu())
+
+
+@router.message(F.text.in_({"🛠 Админ-панель", "📋 Принять заявку", "⏳ Очередь", "📦 Грузоместа", "📊 Сводка"}))
 async def admin_actions(message: Message) -> None:
     if not is_admin(message):
         await message.answer("Этот раздел доступен только администратору."); return
+    if message.text == "⏳ Очередь":
+        async with session_factory() as session:
+            requests = list((await session.execute(
+                select(DbRequest).where(DbRequest.status == RequestStatus.IN_QUEUE).order_by(DbRequest.created_at, DbRequest.id)
+            )).scalars().all())
+        if not requests:
+            await message.answer("⏳ Очередь пуста.", reply_markup=admin_menu()); return
+        lines = ["<b>⏳ Очередь заявок</b>", ""]
+        for position, item in enumerate(requests, 1):
+            lines.append(f"{position}. <b>{item.number}</b> — {item.product_name}, {item.weight_category_g} г × {item.units_count} шт. = {item.total_kg} кг")
+        await message.answer("\n".join(lines), parse_mode="HTML", reply_markup=admin_menu()); return
+    if message.text == "📋 Принять заявку":
+        await message.answer("Новые заявки уже автоматически попадают в очередь. Откройте «⏳ Очередь», чтобы увидеть их по порядку поступления.", reply_markup=admin_menu()); return
     await message.answer("<b>Админ-панель</b>\n\nЗдесь находятся очередь, грузоместа и месячная сводка. Новые заявки автоматически попадают в очередь.", parse_mode="HTML", reply_markup=admin_menu())
 
 

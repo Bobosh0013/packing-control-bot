@@ -2,14 +2,16 @@ from aiogram.types import KeyboardButton, ReplyKeyboardMarkup
 
 def partner_menu() -> ReplyKeyboardMarkup:
     return ReplyKeyboardMarkup(keyboard=[
-        [KeyboardButton(text="📋 Подать заявку"), KeyboardButton(text="📦 Мои заявки")],
-        [KeyboardButton(text="⏳ Проверить очередь"), KeyboardButton(text="❓ Помощь")],
+        [KeyboardButton(text="📤 Отправить заявку")],
+        [KeyboardButton(text="⏳ Проверить очередь"), KeyboardButton(text="📊 Сводка")],
+        [KeyboardButton(text="❓ Помощь")],
     ], resize_keyboard=True)
 
 def admin_menu() -> ReplyKeyboardMarkup:
     return ReplyKeyboardMarkup(keyboard=[
         [KeyboardButton(text="🛠 Админ-панель")],
-        [KeyboardButton(text="⏳ Очередь"), KeyboardButton(text="📦 Грузоместа")],
+        [KeyboardButton(text="📋 Принять заявку"), KeyboardButton(text="⏳ Очередь")],
+        [KeyboardButton(text="📦 Грузоместа")],
         [KeyboardButton(text="📊 Сводка"), KeyboardButton(text="❓ Помощь")],
     ], resize_keyboard=True)
 
@@ -54,3 +56,22 @@ def regulation_menu() -> ReplyKeyboardMarkup:
 
 def contact_menu() -> ReplyKeyboardMarkup:
     return ReplyKeyboardMarkup(keyboard=[[KeyboardButton(text="📱 Отправить мой контакт", request_contact=True)], [KeyboardButton(text="❌ Отмена")]], resize_keyboard=True)
+
+def role_menu() -> ReplyKeyboardMarkup:
+    return ReplyKeyboardMarkup(keyboard=[
+        [KeyboardButton(text="Владелец"), KeyboardButton(text="Менеджер")],
+        [KeyboardButton(text="Другая роль")],
+        [KeyboardButton(text="⬅️ Назад"), KeyboardButton(text="❌ Отмена")],
+    ], resize_keyboard=True)
+
+def partner_menu_for_access(names: list[str], selected: list[str]) -> ReplyKeyboardMarkup:
+    rows = [[KeyboardButton(text=("✅ " if name in selected else "") + name)] for name in names if name not in selected]
+    rows.append([KeyboardButton(text="✅ Готово")])
+    rows.append([KeyboardButton(text="⬅️ Назад"), KeyboardButton(text="❌ Отмена")])
+    return ReplyKeyboardMarkup(keyboard=rows, resize_keyboard=True)
+
+def access_submit_menu() -> ReplyKeyboardMarkup:
+    return ReplyKeyboardMarkup(keyboard=[
+        [KeyboardButton(text="📨 Отправить")],
+        [KeyboardButton(text="⬅️ Назад"), KeyboardButton(text="❌ Отмена")],
+    ], resize_keyboard=True)
