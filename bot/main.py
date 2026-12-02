@@ -135,7 +135,7 @@ async def access_brands(message: Message, state: FSMContext) -> None:
     names = ["ИП Дарья", "ИП Сангинова", "ООО ФРУНАТ", "ИП Рахматов Р.Д.", "ИП Рахматов Б.Д.", "ИП Ампукаев Д.Ч."]
     selected = list((await state.get_data()).get("selected_brands", []))
     text = message.text.replace("✅ ", "").strip()
-    if text == "✅ Готово":
+    if message.text in {"✅ Готово", "Готово"}:
         if not selected:
             await message.answer("Выберите хотя бы одну организацию.", reply_markup=partner_menu_for_access(names, selected)); return
         await state.update_data(brands=", ".join(selected)); await state.set_state(AccessForm.phone)
