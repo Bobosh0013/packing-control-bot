@@ -4,15 +4,15 @@ def partner_menu() -> ReplyKeyboardMarkup:
     return ReplyKeyboardMarkup(keyboard=[
         [KeyboardButton(text="📤 Отправить заявку")],
         [KeyboardButton(text="⏳ Проверить очередь"), KeyboardButton(text="📊 Сводка")],
+        [KeyboardButton(text="💳 Оплатить")],
         [KeyboardButton(text="❓ Помощь")],
     ], resize_keyboard=True)
 
 def admin_menu() -> ReplyKeyboardMarkup:
     return ReplyKeyboardMarkup(keyboard=[
-        [KeyboardButton(text="🛠 Админ-панель")],
-        [KeyboardButton(text="📋 Принять заявку"), KeyboardButton(text="⏳ Очередь")],
+        [KeyboardButton(text="⏳ Очередь")],
         [KeyboardButton(text="📦 Грузоместа")],
-        [KeyboardButton(text="📊 Сводка"), KeyboardButton(text="❓ Помощь")],
+        [KeyboardButton(text="📊 Сводка")],
     ], resize_keyboard=True)
 
 def form_menu() -> ReplyKeyboardMarkup:

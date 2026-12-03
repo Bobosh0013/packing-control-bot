@@ -501,21 +501,10 @@ async def summary_command(message: Message) -> None:
     await message.answer("📊 Сводка будет сформирована по вашим заявкам: товар, фасовка, количество, плановый/фактический вес и сумма услуги.", reply_markup=admin_menu() if is_admin(message) else partner_menu())
 
 
-@router.message(F.text.in_({"🛠 Админ-панель", "📋 Принять заявку", "⏳ Очередь", "📦 Грузоместа", "📊 Сводка"}))
+@router.message(F.text.in_({"⏳ Очередь", "📦 Грузоместа"}))
 async def admin_actions(message: Message) -> None:
     if not is_admin(message):
         await message.answer("Этот раздел доступен только администратору."); return
-    if message.text == "📋 Принять заявку":
-        async with session_factory() as session:
-            requests = list((await session.execute(
-                select(DbRequest).where(DbRequest.status == RequestStatus.PENDING_APPROVAL).order_by(DbRequest.created_at, DbRequest.id)
-            )).scalars().all())
-        if not requests:
-            await message.answer("📋 Новых заявок на проверку нет.", reply_markup=admin_menu()); return
-        for item in requests:
-            keyboard = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="✅ Принять в очередь", callback_data=f"approve:{item.id}"), InlineKeyboardButton(text="❌ Отклонить", callback_data=f"reject:{item.id}")]])
-            await message.answer(f"📋 <b>{item.number}</b>\nТовар: {item.product_name}\nФасовка: {item.weight_category_g} г\nКоличество: {item.units_count} шт.\nПлан: {item.total_kg} кг\n\nЗаявка ожидает проверки.", parse_mode="HTML", reply_markup=keyboard)
-        return
     if message.text == "⏳ Очередь":
         async with session_factory() as session:
             requests = list((await session.execute(
