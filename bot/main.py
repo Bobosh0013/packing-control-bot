@@ -472,8 +472,7 @@ async def approve_request(callback: CallbackQuery) -> None:
         now = datetime.now().isoformat(timespec="minutes")
         row = [request.number, now, organization, user.fio or str(user.tg_id),
                request.marketplace, request.product_name, request.sku or "", request.weight_category_g,
-               request.units_count, float(request.total_kg), "", "", "", "", "В очереди", "",
-               0, "", request.comment or "", now]
+               request.units_count, float(request.total_kg), "", "", "В очереди", request.comment or ""]
         if not await append_request(row):
             await callback.answer("Google Таблица не подтвердила запись. Проверьте доступ сервисного аккаунта и JSON-файл.", show_alert=True)
             return
