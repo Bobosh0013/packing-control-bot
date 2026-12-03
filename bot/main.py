@@ -1,5 +1,7 @@
 import asyncio
 import logging
+import re
+from html import escape
 from datetime import datetime
 
 from aiogram import Bot, Dispatcher, F, Router
@@ -57,6 +59,21 @@ class PaymentForm(StatesGroup):
 class CargoForm(StatesGroup):
     request_id = State()
     details = State()
+
+
+def parse_cargo_places(text: str) -> tuple[list[tuple[int, int]], int]:
+    """Parse cargo-place notation and return (box groups, total units).
+
+    Accepted examples: ``13 кор по 20 шт``, ``15 коробок по 15 штук``,
+    ``2 кор по 8`` and ``1 кор 10 штук``.
+    """
+    pattern = re.compile(
+        r"(?P<boxes>\d+)\s*(?:кор(?:об(?:ка|ок)?)?|коробок?)\s*"
+        r"(?:по|=|равно)?\s*(?P<units>\d+)\s*(?:шт\.?|штук)?",
+        re.IGNORECASE,
+    )
+    groups = [(int(match.group("boxes")), int(match.group("units"))) for match in pattern.finditer(text)]
+    return groups, sum(boxes * units for boxes, units in groups)
 
 
 def is_admin(message: Message) -> bool:
@@ -620,7 +637,12 @@ async def cargo_select(callback: CallbackQuery, state: FSMContext) -> None:
     if not callback.from_user or callback.from_user.id not in settings.admin_ids:
         await callback.answer("Недостаточно прав", show_alert=True); return
     request_id = int(callback.data.split(":", 1)[1]); await state.update_data(request_id=request_id); await state.set_state(CargoForm.details)
-    await callback.message.answer("Введите грузоместа, например: 10 коробок по 20 штук, 5 коробок по 15 штук.", reply_markup=form_menu()); await callback.answer()
+    await callback.message.answer(
+        "Введите грузоместа по группам, например:\n"
+        "13 кор по 20 шт, 15 кор по 15 шт, 2 кор по 8 шт, 1 кор 10 шт.\n\n"
+        "Бот сам посчитает общее количество упаковок.",
+        reply_markup=form_menu(),
+    ); await callback.answer()
 
 
 @router.message(CargoForm.details)
@@ -629,16 +651,48 @@ async def cargo_details(message: Message, state: FSMContext) -> None:
         await state.clear(); await message.answer("Ввод грузомест отменён.", reply_markup=admin_menu()); return
     if message.text == "⬅️ Назад":
         await state.clear(); await cargo_start(message); return
+    raw_details = (message.text or "").strip()
+    groups, actual_units = parse_cargo_places(raw_details)
+    if not groups:
+        await message.answer(
+            "Не удалось распознать грузоместа. Напишите так: "
+            "13 кор по 20 шт, 2 кор по 8 шт.",
+            reply_markup=form_menu(),
+        ); return
+
     data = await state.get_data()
     async with session_factory() as session:
         request = await session.get(DbRequest, int(data["request_id"]))
         if not request:
             await state.clear(); await message.answer("Заявка не найдена.", reply_markup=admin_menu()); return
-        session.add(CargoReport(request_id=request.id, details=message.text.strip()))
+        actual_kg = actual_units * request.weight_category_g / 1000
+        difference_units = actual_units - request.units_count
+        difference_kg = actual_kg - float(request.total_kg)
+        normalized = (
+            f"{raw_details}\n"
+            f"Итого: {actual_units} шт. / {actual_kg:.2f} кг\n"
+            f"Отклонение: {difference_units:+d} шт. / {difference_kg:+.2f} кг"
+        )
+        session.add(CargoReport(request_id=request.id, details=normalized))
         request.status = RequestStatus.PACKED
         user = await session.get(User, request.created_by_user_id); await session.commit()
     if user:
-        await message.bot.send_message(user.tg_id, f"📦 Заявка {request.number} отработана.\nГрузоместа: {message.text.strip()}\nПожалуйста, согласуйте со складом дату отправки на маркетплейс.")
+        sign = "совпадает с планом" if difference_units == 0 else f"отклонение {difference_units:+d} шт."
+        await message.bot.send_message(
+            user.tg_id,
+            f"📦 <b>Заявка {request.number} отработана</b>\n\n"
+            f"Товар: {request.product_name}\n"
+            f"Фасовка: {request.weight_category_g} г\n"
+            f"План: {request.units_count} шт. / {float(request.total_kg):.2f} кг\n"
+            f"Фактически по грузоместам: {actual_units} шт. / {actual_kg:.2f} кг\n"
+            f"{sign}\n\n"
+            f"Грузоместа:\n{escape(raw_details)}\n\n"
+            "⚠️ <b>Перед оформлением отправки согласуйте со складом дату отправки "
+            f"товара на {request.marketplace}.</b>\n"
+            "Уточните распределительный центр (например, Щербинка или Внуково), "
+            "затем получите подтверждение склада и сообщите ему, что заявка готова к отправке.",
+            parse_mode="HTML",
+        )
     await state.clear(); await message.answer("Грузоместа сохранены, партнёр уведомлён.", reply_markup=admin_menu())
 
 
