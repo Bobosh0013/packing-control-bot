@@ -440,10 +440,10 @@ async def approve_request(callback: CallbackQuery) -> None:
             await callback.answer("Не найден партнёр заявки", show_alert=True); return
         organization = (partner.name.split(" / ", 1)[0] if partner.name else "Не указано")
         now = datetime.now().isoformat(timespec="minutes")
-        row = [request.number, now, organization, partner.id, user.fio or str(user.tg_id),
-               request.marketplace, request.product_name, "", request.weight_category_g, request.units_count,
-               float(request.total_kg), "", "", "", "", "", "", "", "В очереди", "Нет", "Нет", "Нет", "Нет", "",
-               request.comment or "", now, "", "", "", "", "Заявка принята", user.fio or str(user.tg_id)]
+        row = [request.number, now, organization, user.fio or str(user.tg_id),
+               request.marketplace, request.product_name, request.sku or "", request.weight_category_g,
+               request.units_count, float(request.total_kg), "", "", "", "", "В очереди", "",
+               0, "", request.comment or "", now]
         if not await append_request(row):
             await callback.answer("Google Таблица не подтвердила запись. Проверьте доступ сервисного аккаунта и JSON-файл.", show_alert=True)
             return
