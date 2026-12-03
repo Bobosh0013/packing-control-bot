@@ -655,6 +655,8 @@ async def cargo_boxes(message: Message, state: FSMContext) -> None:
         await state.clear(); await message.answer("Ввод грузомест отменён.", reply_markup=admin_menu()); return
     if message.text == "⬅️ Назад":
         await state.clear(); await cargo_start(message); return
+    if message.text == "✅ Готово":
+        await cargo_preview(message, state); return
     try:
         boxes = int((message.text or "").strip())
         if boxes <= 0: raise ValueError
@@ -671,6 +673,10 @@ async def cargo_units_per_box(message: Message, state: FSMContext) -> None:
         await state.clear(); await message.answer("Ввод грузомест отменён.", reply_markup=admin_menu()); return
     if message.text == "⬅️ Назад":
         await state.set_state(CargoForm.boxes); await message.answer("Введите количество коробок этой группы.", reply_markup=form_menu()); return
+    if message.text == "➕ Добавить ещё грузоместо":
+        await cargo_add_group(message, state); return
+    if message.text == "✅ Готово":
+        await cargo_preview(message, state); return
     try:
         units = int((message.text or "").strip())
         if units <= 0: raise ValueError
