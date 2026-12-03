@@ -44,6 +44,12 @@ def weight_menu() -> ReplyKeyboardMarkup:
         [KeyboardButton(text="⬅️ Назад"), KeyboardButton(text="❌ Отмена")],
     ], resize_keyboard=True)
 
+def sku_menu(skus: list[str]) -> ReplyKeyboardMarkup:
+    rows = [[KeyboardButton(text=sku)] for sku in skus]
+    rows.append([KeyboardButton(text="➕ Новый SKU")])
+    rows.append([KeyboardButton(text="⬅️ Назад"), KeyboardButton(text="❌ Отмена")])
+    return ReplyKeyboardMarkup(keyboard=rows, resize_keyboard=True)
+
 def comment_menu() -> ReplyKeyboardMarkup:
     return ReplyKeyboardMarkup(keyboard=[
         [KeyboardButton(text="⏭ Пропустить")],

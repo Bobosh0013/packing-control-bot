@@ -13,7 +13,7 @@ from decimal import Decimal
 
 from bot.config import load_settings
 from bot.db import get_session, init_database, session_factory
-from bot.menu import access_submit_menu, admin_menu, comment_menu, confirm_menu, contact_menu, form_menu, marketplace_menu, organization_menu, partner_menu, partner_menu_for_access, product_menu, regulation_menu, role_menu, weight_menu
+from bot.menu import access_submit_menu, admin_menu, comment_menu, confirm_menu, contact_menu, form_menu, marketplace_menu, organization_menu, partner_menu, partner_menu_for_access, product_menu, regulation_menu, role_menu, sku_menu, weight_menu
 from bot.models import AccessRequest, Partner, Product, Request as DbRequest, RequestStatus, User
 from bot.sheets import append_request, list_organizations
 
@@ -36,6 +36,7 @@ class RequestForm(StatesGroup):
     product = State()
     marketplace = State()
     weight = State()
+    sku = State()
     units = State()
     comment = State()
     confirm = State()
@@ -347,7 +348,32 @@ async def request_weight(message: Message, state: FSMContext) -> None:
         if not 50 <= weight <= 5000: raise ValueError
     except ValueError:
         await message.answer("Введите целое число от 50 до 5000 граммов.", reply_markup=form_menu()); return
-    await state.update_data(weight=weight); await state.set_state(RequestForm.units)
+    await state.update_data(weight=weight)
+    skus = []
+    async with session_factory() as session:
+        user = (await session.execute(select(User).where(User.tg_id == message.from_user.id))).scalar_one_or_none()
+        if user:
+            rows = await session.execute(select(DbRequest.sku).where(DbRequest.created_by_user_id == user.id, DbRequest.product_name == (await state.get_data()).get("product"), DbRequest.weight_category_g == weight, DbRequest.sku.is_not(None)).distinct())
+            skus = [str(value) for value in rows.scalars().all() if value]
+    await state.set_state(RequestForm.sku)
+    if skus:
+        await message.answer("Выберите сохранённый SKU для этого товара и веса или добавьте новый.", reply_markup=sku_menu(skus))
+    else:
+        await message.answer("Введите SKU из кабинета продавца маркетплейса для этого товара и веса.", reply_markup=form_menu())
+
+
+@router.message(RequestForm.sku)
+async def request_sku(message: Message, state: FSMContext) -> None:
+    if message.text == "⬅️ Назад":
+        await state.set_state(RequestForm.weight); await message.answer("Выберите вес одной упаковки.", reply_markup=weight_menu()); return
+    if message.text == "❌ Отмена":
+        await state.clear(); await message.answer("Заявка отменена.", reply_markup=partner_menu()); return
+    if message.text == "➕ Новый SKU":
+        await message.answer("Введите SKU из кабинета продавца.", reply_markup=form_menu()); return
+    sku = message.text.strip()
+    if not sku:
+        await message.answer("SKU не может быть пустым.", reply_markup=form_menu()); return
+    await state.update_data(sku=sku); await state.set_state(RequestForm.units)
     await message.answer("✍️ Введите количество упаковок (напишите число от руки):", reply_markup=form_menu())
 
 
@@ -380,7 +406,7 @@ async def request_comment(message: Message, state: FSMContext) -> None:
     brands = profile.brands if profile else "Не указано"
     await state.update_data(role=role, brands=brands)
     await message.answer(
-        f"<b>Предпросмотр заявки</b>\n\nКто подаёт: {message.from_user.full_name} — {role}\nОрганизация заявки: {data.get('organization', 'Не указано')}\nТовар: {data['product']}\nМаркетплейс: {data['marketplace']}\nФасовка: {data['weight']} г\nКоличество: {data['units']} шт.\nПлан: {total:.2f} кг\n\nПроверьте данные и нажмите кнопку подтверждения.",
+        f"<b>Предпросмотр заявки</b>\n\nКто подаёт: {message.from_user.full_name} — {role}\nОрганизация заявки: {data.get('organization', 'Не указано')}\nТовар: {data['product']}\nSKU: {data.get('sku', 'Не указан')}\nМаркетплейс: {data['marketplace']}\nФасовка: {data['weight']} г\nКоличество: {data['units']} шт.\nПлан: {total:.2f} кг\n\nПроверьте данные и нажмите кнопку подтверждения.",
         parse_mode="HTML", reply_markup=confirm_menu()
     )
 
@@ -413,7 +439,7 @@ async def request_confirm(message: Message, state: FSMContext) -> None:
         total = Decimal(data["units"] * data["weight"]) / Decimal(1000)
         request = DbRequest(
             number="TEMP", partner_id=partner.id, created_by_user_id=user.id,
-            product_name=data["product"], weight_category_g=data["weight"], units_count=data["units"],
+            product_name=data["product"], sku=data.get("sku"), weight_category_g=data["weight"], units_count=data["units"],
             total_kg=total, marketplace=data["marketplace"], status=RequestStatus.PENDING_APPROVAL,
             comment=data.get("comment"),
         )
