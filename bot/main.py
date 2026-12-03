@@ -14,7 +14,7 @@ from decimal import Decimal
 from bot.config import load_settings
 from bot.db import get_session, init_database, session_factory
 from bot.menu import access_submit_menu, admin_menu, comment_menu, confirm_menu, contact_menu, form_menu, marketplace_menu, organization_menu, partner_menu, partner_menu_for_access, product_menu, regulation_menu, role_menu, sku_menu, weight_menu
-from bot.models import AccessRequest, Partner, Product, Request as DbRequest, RequestStatus, User
+from bot.models import AccessRequest, CargoReport, Partner, Payment, Product, Request as DbRequest, RequestStatus, User
 from bot.sheets import append_request, list_organizations
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(message)s")
@@ -48,6 +48,15 @@ class AccessForm(StatesGroup):
     role = State()
     brands = State()
     phone = State()
+
+
+class PaymentForm(StatesGroup):
+    amount = State()
+
+
+class CargoForm(StatesGroup):
+    request_id = State()
+    details = State()
 
 
 def is_admin(message: Message) -> bool:
@@ -528,6 +537,109 @@ async def partner_queue(message: Message) -> None:
 @router.message(F.text == "📊 Сводка")
 async def summary_command(message: Message) -> None:
     await message.answer("📊 Сводка будет сформирована по вашим заявкам: товар, фасовка, количество, плановый/фактический вес и сумма услуги.", reply_markup=admin_menu() if is_admin(message) else partner_menu())
+
+
+@router.message(F.text == "💳 Оплатить")
+async def payment_start(message: Message, state: FSMContext) -> None:
+    if not message.from_user:
+        return
+    await state.set_state(PaymentForm.amount)
+    await message.answer("💳 Введите сумму оплаты в рублях. После этого заявка уйдёт администратору на подтверждение.", reply_markup=form_menu())
+
+
+@router.message(PaymentForm.amount)
+async def payment_amount(message: Message, state: FSMContext) -> None:
+    if message.text == "❌ Отмена":
+        await state.clear(); await message.answer("Оплата отменена.", reply_markup=partner_menu()); return
+    if message.text == "⬅️ Назад":
+        await state.clear(); await message.answer("Вернулись в меню.", reply_markup=partner_menu()); return
+    try:
+        amount = Decimal(message.text.replace(" ", "").replace(",", "."))
+        if amount <= 0:
+            raise ValueError
+    except Exception:
+        await message.answer("Введите положительную сумму, например: 25000", reply_markup=form_menu()); return
+    async with session_factory() as session:
+        user = (await session.execute(select(User).where(User.tg_id == message.from_user.id))).scalar_one_or_none()
+        partner = (await session.execute(select(Partner).where(Partner.owner_user_id == user.id))).scalar_one_or_none() if user else None
+        if not user or not partner:
+            await state.clear(); await message.answer("Профиль партнёра не найден.", reply_markup=partner_menu()); return
+        payment = Payment(partner_id=partner.id, created_by_user_id=user.id, amount=amount, status="PENDING")
+        session.add(payment); await session.flush(); await session.commit()
+        for admin_id in settings.admin_ids:
+            keyboard = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="✅ Подтвердить оплату", callback_data=f"payment_confirm:{payment.id}"), InlineKeyboardButton(text="❌ Отклонить", callback_data=f"payment_reject:{payment.id}")]])
+            await message.bot.send_message(admin_id, f"💳 Запрос оплаты №{payment.id}\nПартнёр: {partner.name}\nСумма: {amount:.2f} ₽", reply_markup=keyboard)
+    await state.clear(); await message.answer("Оплата отправлена администратору на подтверждение.", reply_markup=partner_menu())
+
+
+@router.callback_query(F.data.startswith("payment_confirm:"))
+async def payment_confirm(callback: CallbackQuery) -> None:
+    if not callback.from_user or callback.from_user.id not in settings.admin_ids:
+        await callback.answer("Недостаточно прав", show_alert=True); return
+    payment_id = int(callback.data.split(":", 1)[1])
+    async with session_factory() as session:
+        payment = await session.get(Payment, payment_id)
+        if not payment:
+            await callback.answer("Платёж не найден", show_alert=True); return
+        payment.status = "CONFIRMED"; payment.confirmed_at = datetime.now(timezone.utc)
+        user = await session.get(User, payment.created_by_user_id); await session.commit()
+    if user:
+        await callback.bot.send_message(user.tg_id, f"✅ Оплата {payment.amount:.2f} ₽ подтверждена администратором.")
+    await callback.message.edit_reply_markup(reply_markup=None); await callback.answer("Оплата подтверждена")
+
+
+@router.callback_query(F.data.startswith("payment_reject:"))
+async def payment_reject(callback: CallbackQuery) -> None:
+    if not callback.from_user or callback.from_user.id not in settings.admin_ids:
+        await callback.answer("Недостаточно прав", show_alert=True); return
+    payment_id = int(callback.data.split(":", 1)[1])
+    async with session_factory() as session:
+        payment = await session.get(Payment, payment_id)
+        if not payment:
+            await callback.answer("Платёж не найден", show_alert=True); return
+        payment.status = "REJECTED"; user = await session.get(User, payment.created_by_user_id); await session.commit()
+    if user:
+        await callback.bot.send_message(user.tg_id, "⚠️ Оплата отклонена администратором. Свяжитесь со складом.")
+    await callback.message.edit_reply_markup(reply_markup=None); await callback.answer("Оплата отклонена")
+
+
+@router.message(F.text == "📦 Грузоместа")
+async def cargo_start(message: Message) -> None:
+    if not is_admin(message):
+        await message.answer("Раздел доступен только администратору."); return
+    async with session_factory() as session:
+        requests = list((await session.execute(select(DbRequest).where(DbRequest.status.in_([RequestStatus.IN_QUEUE, RequestStatus.IN_WORK])).order_by(DbRequest.created_at, DbRequest.id))).scalars().all())
+    if not requests:
+        await message.answer("Нет заявок для грузомест.", reply_markup=admin_menu()); return
+    keyboard = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=f"{item.number} · {item.product_name}", callback_data=f"cargo_select:{item.id}")] for item in requests])
+    await message.answer("Выберите заявку, для которой вводите грузоместа:", reply_markup=keyboard)
+
+
+@router.callback_query(F.data.startswith("cargo_select:"))
+async def cargo_select(callback: CallbackQuery, state: FSMContext) -> None:
+    if not callback.from_user or callback.from_user.id not in settings.admin_ids:
+        await callback.answer("Недостаточно прав", show_alert=True); return
+    request_id = int(callback.data.split(":", 1)[1]); await state.update_data(request_id=request_id); await state.set_state(CargoForm.details)
+    await callback.message.answer("Введите грузоместа, например: 10 коробок по 20 штук, 5 коробок по 15 штук.", reply_markup=form_menu()); await callback.answer()
+
+
+@router.message(CargoForm.details)
+async def cargo_details(message: Message, state: FSMContext) -> None:
+    if message.text == "❌ Отмена":
+        await state.clear(); await message.answer("Ввод грузомест отменён.", reply_markup=admin_menu()); return
+    if message.text == "⬅️ Назад":
+        await state.clear(); await cargo_start(message); return
+    data = await state.get_data()
+    async with session_factory() as session:
+        request = await session.get(DbRequest, int(data["request_id"]))
+        if not request:
+            await state.clear(); await message.answer("Заявка не найдена.", reply_markup=admin_menu()); return
+        session.add(CargoReport(request_id=request.id, details=message.text.strip()))
+        request.status = RequestStatus.PACKED
+        user = await session.get(User, request.created_by_user_id); await session.commit()
+    if user:
+        await message.bot.send_message(user.tg_id, f"📦 Заявка {request.number} отработана.\nГрузоместа: {message.text.strip()}\nПожалуйста, согласуйте со складом дату отправки на маркетплейс.")
+    await state.clear(); await message.answer("Грузоместа сохранены, партнёр уведомлён.", reply_markup=admin_menu())
 
 
 @router.message(F.text.in_({"⏳ Очередь", "📦 Грузоместа"}))
