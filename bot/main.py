@@ -750,10 +750,21 @@ async def cargo_confirm(message: Message, state: FSMContext) -> None:
         user = await session.get(User, request.created_by_user_id)
         partner = await session.get(Partner, request.partner_id)
         await session.commit()
-    from bot.sheets import update_main_request, update_partner_request
+    from bot.sheets import append_partner_request, update_main_request, update_partner_request
     organization = partner.name.split(" / ", 1)[0] if partner and partner.name else ""
     main_ok = await update_main_request(request.number, actual_kg, difference_kg, "Фасовано", raw_details)
     partner_ok = await update_partner_request(organization, request.number, actual_kg, difference_kg, "Фасовано", raw_details)
+    if not partner_ok and organization:
+        # Старые заявки могли быть приняты до появления синхронизации листа контрагента.
+        # Восстанавливаем строку и сразу применяем результат фасовки.
+        fallback_row = [
+            request.number, request.created_at.isoformat(timespec="minutes") if request.created_at else "",
+            organization, user.fio if user else str(request.created_by_user_id), request.marketplace,
+            request.product_name, request.sku or "", request.weight_category_g, request.units_count,
+            float(request.total_kg), actual_kg, difference_kg, "Фасовано", f"Грузоместа: {raw_details}",
+        ]
+        if await append_partner_request(organization, fallback_row):
+            partner_ok = True
     if not main_ok or not partner_ok:
         await state.clear(); await message.answer("Грузоместа сохранены в боте, но один из листов таблицы не обновился. Проверьте доступ и название листа контрагента.", reply_markup=admin_menu()); return
     if user:
