@@ -17,6 +17,7 @@ class Settings:
     sheets_webhook_url: str
     sheets_webhook_secret: str
     service_account_file: Path
+    service_account_json_b64: str
     timezone: str
     app_name: str
 
@@ -46,6 +47,7 @@ def load_settings() -> Settings:
         service_account_file=Path(
             getenv("GOOGLE_SERVICE_ACCOUNT_FILE", "credentials/google-service-account.json")
         ),
+        service_account_json_b64=getenv("GOOGLE_SERVICE_ACCOUNT_JSON_B64", "").strip(),
         timezone=getenv("TIMEZONE", "Europe/Minsk"),
         app_name=getenv("APP_NAME", "Фасовка Контроль"),
     )

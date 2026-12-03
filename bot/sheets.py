@@ -1,4 +1,6 @@
 import asyncio
+import base64
+import json
 import logging
 
 import gspread
@@ -12,13 +14,22 @@ settings = load_settings()
 SCOPES = ["https://www.googleapis.com/auth/spreadsheets"]
 
 
+def _credentials():
+    if settings.service_account_json_b64:
+        raw = base64.b64decode(settings.service_account_json_b64).decode("utf-8")
+        return Credentials.from_service_account_info(json.loads(raw), scopes=SCOPES)
+    if settings.service_account_file.exists():
+        return Credentials.from_service_account_file(str(settings.service_account_file), scopes=SCOPES)
+    return None
+
+
 def _worksheet():
     if not settings.sheet_id or settings.sheet_id.startswith("PASTE_"):
         return None
-    if not settings.service_account_file.exists():
-        logger.warning("Файл сервисного аккаунта Google не найден: %s", settings.service_account_file)
+    credentials = _credentials()
+    if credentials is None:
+        logger.warning("Google credentials не найдены: JSON-файл или GOOGLE_SERVICE_ACCOUNT_JSON_B64")
         return None
-    credentials = Credentials.from_service_account_file(str(settings.service_account_file), scopes=SCOPES)
     return gspread.authorize(credentials).open_by_key(settings.sheet_id).worksheet("Заявки")
 
 
@@ -31,7 +42,7 @@ async def append_request(row: list[object]) -> bool:
         return True
 
     # Основной режим: прямое подключение через сервисный аккаунт.
-    if settings.sheet_id and settings.service_account_file.exists():
+    if settings.sheet_id and (settings.service_account_json_b64 or settings.service_account_file.exists()):
         try:
             return await asyncio.to_thread(write)
         except Exception:
@@ -53,14 +64,16 @@ async def append_request(row: list[object]) -> bool:
 async def list_organizations(fallback: list[str]) -> list[str]:
     """Return partner sheet names from Google Sheets, with a safe local fallback."""
     def read_direct() -> list[str]:
-        if not settings.sheet_id or not settings.service_account_file.exists():
+        if not settings.sheet_id or not (settings.service_account_json_b64 or settings.service_account_file.exists()):
             return []
-        credentials = Credentials.from_service_account_file(str(settings.service_account_file), scopes=SCOPES)
+        credentials = _credentials()
+        if credentials is None:
+            return []
         book = gspread.authorize(credentials).open_by_key(settings.sheet_id)
         reserved = {"Дашборд", "Заявки", "Справочник"}
         return sorted({sheet.title.strip() for sheet in book.worksheets() if sheet.title.strip() not in reserved and (sheet.title.startswith("ИП ") or sheet.title.startswith("ООО "))})
 
-    if settings.sheet_id and settings.service_account_file.exists():
+    if settings.sheet_id and (settings.service_account_json_b64 or settings.service_account_file.exists()):
         try:
             names = await asyncio.to_thread(read_direct)
             if names:
