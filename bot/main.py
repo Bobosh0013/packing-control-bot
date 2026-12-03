@@ -15,7 +15,7 @@ from decimal import Decimal
 
 from bot.config import load_settings
 from bot.db import get_session, init_database, session_factory
-from bot.menu import access_submit_menu, admin_menu, comment_menu, confirm_menu, contact_menu, form_menu, marketplace_menu, organization_menu, partner_menu, partner_menu_for_access, product_menu, regulation_menu, role_menu, sku_menu, weight_menu
+from bot.menu import access_submit_menu, admin_menu, cargo_entry_menu, comment_menu, confirm_menu, contact_menu, form_menu, marketplace_menu, organization_menu, partner_menu, partner_menu_for_access, product_menu, regulation_menu, role_menu, sku_menu, weight_menu
 from bot.models import AccessRequest, CargoReport, Partner, Payment, Product, Request as DbRequest, RequestStatus, User
 from bot.sheets import append_request, list_organizations
 
@@ -58,7 +58,9 @@ class PaymentForm(StatesGroup):
 
 class CargoForm(StatesGroup):
     request_id = State()
-    details = State()
+    boxes = State()
+    units_per_box = State()
+    confirm = State()
 
 
 def parse_cargo_places(text: str) -> tuple[list[tuple[int, int]], int]:
@@ -502,6 +504,10 @@ async def approve_request(callback: CallbackQuery) -> None:
         if not await append_request(row):
             await callback.answer("Google Таблица не подтвердила запись. Проверьте доступ сервисного аккаунта и JSON-файл.", show_alert=True)
             return
+        from bot.sheets import append_partner_request
+        if not await append_partner_request(organization, row):
+            await callback.answer("Не удалось записать заявку в лист контрагента. Проверьте название листа организации.", show_alert=True)
+            return
         request.status = RequestStatus.IN_QUEUE
         request.accepted_at = datetime.now(timezone.utc)
         await session.commit()
@@ -636,31 +642,91 @@ async def cargo_start(message: Message) -> None:
 async def cargo_select(callback: CallbackQuery, state: FSMContext) -> None:
     if not callback.from_user or callback.from_user.id not in settings.admin_ids:
         await callback.answer("Недостаточно прав", show_alert=True); return
-    request_id = int(callback.data.split(":", 1)[1]); await state.update_data(request_id=request_id); await state.set_state(CargoForm.details)
+    request_id = int(callback.data.split(":", 1)[1]); await state.update_data(request_id=request_id, cargo_groups=[]); await state.set_state(CargoForm.boxes)
     await callback.message.answer(
-        "Введите грузоместа по группам, например:\n"
-        "13 кор по 20 шт, 15 кор по 15 шт, 2 кор по 8 шт, 1 кор 10 шт.\n\n"
-        "Бот сам посчитает общее количество упаковок.",
+        "Сколько коробок в первой группе грузомест?\nНапример: 10",
         reply_markup=form_menu(),
     ); await callback.answer()
 
 
-@router.message(CargoForm.details)
-async def cargo_details(message: Message, state: FSMContext) -> None:
+@router.message(CargoForm.boxes)
+async def cargo_boxes(message: Message, state: FSMContext) -> None:
     if message.text == "❌ Отмена":
         await state.clear(); await message.answer("Ввод грузомест отменён.", reply_markup=admin_menu()); return
     if message.text == "⬅️ Назад":
         await state.clear(); await cargo_start(message); return
-    raw_details = (message.text or "").strip()
-    groups, actual_units = parse_cargo_places(raw_details)
-    if not groups:
-        await message.answer(
-            "Не удалось распознать грузоместа. Напишите так: "
-            "13 кор по 20 шт, 2 кор по 8 шт.",
-            reply_markup=form_menu(),
-        ); return
+    try:
+        boxes = int((message.text or "").strip())
+        if boxes <= 0: raise ValueError
+    except ValueError:
+        await message.answer("Введите целое число коробок, например: 10.", reply_markup=form_menu()); return
+    await state.update_data(pending_boxes=boxes)
+    await state.set_state(CargoForm.units_per_box)
+    await message.answer("Сколько штук товара в каждой коробке этой группы?\nНапример: 20", reply_markup=form_menu())
 
+
+@router.message(CargoForm.units_per_box)
+async def cargo_units_per_box(message: Message, state: FSMContext) -> None:
+    if message.text == "❌ Отмена":
+        await state.clear(); await message.answer("Ввод грузомест отменён.", reply_markup=admin_menu()); return
+    if message.text == "⬅️ Назад":
+        await state.set_state(CargoForm.boxes); await message.answer("Введите количество коробок этой группы.", reply_markup=form_menu()); return
+    try:
+        units = int((message.text or "").strip())
+        if units <= 0: raise ValueError
+    except ValueError:
+        await message.answer("Введите целое число штук, например: 20.", reply_markup=form_menu()); return
     data = await state.get_data()
+    groups = list(data.get("cargo_groups", [])); groups.append([int(data["pending_boxes"]), units])
+    await state.update_data(cargo_groups=groups, pending_boxes=None)
+    await message.answer("Группа добавлена. Добавить ещё грузоместо?", reply_markup=cargo_entry_menu())
+
+
+@router.message(F.text == "➕ Добавить ещё грузоместо")
+async def cargo_add_group(message: Message, state: FSMContext) -> None:
+    if await state.get_state() not in {CargoForm.boxes.state, CargoForm.units_per_box.state}:
+        return
+    await state.set_state(CargoForm.boxes)
+    await message.answer("Сколько коробок в следующей группе?", reply_markup=form_menu())
+
+
+@router.message(CargoForm.boxes, F.text == "✅ Готово")
+@router.message(CargoForm.units_per_box, F.text == "✅ Готово")
+async def cargo_preview(message: Message, state: FSMContext) -> None:
+    if await state.get_state() not in {CargoForm.boxes.state, CargoForm.units_per_box.state}:
+        return
+    data = await state.get_data(); groups = data.get("cargo_groups", [])
+    if not groups:
+        await message.answer("Сначала добавьте хотя бы одну группу грузомест.", reply_markup=form_menu()); return
+    actual_units = sum(boxes * units for boxes, units in groups)
+    details = ", ".join(f"{boxes} кор. по {units} шт." for boxes, units in groups)
+    await state.update_data(actual_units=actual_units, cargo_details=details)
+    async with session_factory() as session:
+        request = await session.get(DbRequest, int(data["request_id"]))
+    if not request:
+        await state.clear(); await message.answer("Заявка не найдена.", reply_markup=admin_menu()); return
+    actual_kg = actual_units * request.weight_category_g / 1000
+    diff_units = actual_units - request.units_count
+    await state.set_state(CargoForm.confirm)
+    await message.answer(
+        f"<b>Предпросмотр грузомест</b>\n\nЗаявка: {request.number}\n"
+        f"Товар: {request.product_name}\nГрузоместа: {details}\n"
+        f"Итого: {actual_units} шт. / {actual_kg:.2f} кг\n"
+        f"План: {request.units_count} шт. / {float(request.total_kg):.2f} кг\n"
+        f"Отклонение: {diff_units:+d} шт.\n\nПодтвердите отправку партнёру.",
+        parse_mode="HTML", reply_markup=confirm_menu())
+
+
+@router.message(CargoForm.confirm)
+async def cargo_confirm(message: Message, state: FSMContext) -> None:
+    if message.text == "❌ Отмена":
+        await state.clear(); await message.answer("Отправка грузомест отменена.", reply_markup=admin_menu()); return
+    if message.text == "⬅️ Назад":
+        await state.set_state(CargoForm.boxes); await message.answer("Введите количество коробок следующей группы или нажмите «✅ Готово».", reply_markup=cargo_entry_menu()); return
+    if message.text != "✅ Утверждено / Подтвердить":
+        await message.answer("Нажмите кнопку подтверждения.", reply_markup=confirm_menu()); return
+    data = await state.get_data(); raw_details = data["cargo_details"]; actual_units = int(data["actual_units"])
+
     async with session_factory() as session:
         request = await session.get(DbRequest, int(data["request_id"]))
         if not request:
@@ -675,7 +741,15 @@ async def cargo_details(message: Message, state: FSMContext) -> None:
         )
         session.add(CargoReport(request_id=request.id, details=normalized))
         request.status = RequestStatus.PACKED
-        user = await session.get(User, request.created_by_user_id); await session.commit()
+        user = await session.get(User, request.created_by_user_id)
+        partner = await session.get(Partner, request.partner_id)
+        await session.commit()
+    from bot.sheets import update_main_request, update_partner_request
+    organization = partner.name.split(" / ", 1)[0] if partner and partner.name else ""
+    main_ok = await update_main_request(request.number, actual_kg, difference_kg, "Фасовано", raw_details)
+    partner_ok = await update_partner_request(organization, request.number, actual_kg, difference_kg, "Фасовано", raw_details)
+    if not main_ok or not partner_ok:
+        await state.clear(); await message.answer("Грузоместа сохранены в боте, но один из листов таблицы не обновился. Проверьте доступ и название листа контрагента.", reply_markup=admin_menu()); return
     if user:
         sign = "совпадает с планом" if difference_units == 0 else f"отклонение {difference_units:+d} шт."
         await message.bot.send_message(

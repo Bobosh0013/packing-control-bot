@@ -33,6 +33,15 @@ def _worksheet():
     return gspread.authorize(credentials).open_by_key(settings.sheet_id).worksheet("Заявки")
 
 
+def _book():
+    if not settings.sheet_id or not (settings.service_account_json_b64 or settings.service_account_file.exists()):
+        return None
+    credentials = _credentials()
+    if credentials is None:
+        return None
+    return gspread.authorize(credentials).open_by_key(settings.sheet_id)
+
+
 async def append_request(row: list[object]) -> bool:
     def write() -> bool:
         worksheet = _worksheet()
@@ -59,6 +68,65 @@ async def append_request(row: list[object]) -> bool:
             logger.exception("Не удалось записать заявку через резервный шлюз Google Таблиц")
             return False
     return False
+
+
+async def append_partner_request(organization: str, row: list[object]) -> bool:
+    """Append the same accepted request to the organization's compact sheet."""
+    def write() -> bool:
+        book = _book()
+        if book is None:
+            return False
+        try:
+            worksheet = book.worksheet(organization.strip())
+        except gspread.WorksheetNotFound:
+            return False
+        worksheet.append_row(["" if value is None else value for value in row] + ["", "", "", ""], value_input_option="USER_ENTERED")
+        return True
+    try:
+        return await asyncio.to_thread(write)
+    except Exception:
+        logger.exception("Не удалось записать заявку в лист контрагента")
+        return False
+
+
+async def update_partner_request(organization: str, number: str, actual_kg: float, difference_kg: float, status: str, cargo_details: str) -> bool:
+    """Update fact/status/comment in a partner sheet row by request number."""
+    def write() -> bool:
+        book = _book()
+        if book is None:
+            return False
+        try:
+            worksheet = book.worksheet(organization.strip())
+        except gspread.WorksheetNotFound:
+            return False
+        cell = worksheet.find(number, in_column=1)
+        if cell is None:
+            return False
+        worksheet.update(f"K{cell.row}:N{cell.row}", [[actual_kg, difference_kg, status, f"Грузоместа: {cargo_details}"]], value_input_option="USER_ENTERED")
+        return True
+    try:
+        return await asyncio.to_thread(write)
+    except Exception:
+        logger.exception("Не удалось обновить заявку в листе контрагента")
+        return False
+
+
+async def update_main_request(number: str, actual_kg: float, difference_kg: float, status: str, cargo_details: str) -> bool:
+    """Update fact/status/comment in the main Заявки sheet."""
+    def write() -> bool:
+        worksheet = _worksheet()
+        if worksheet is None:
+            return False
+        cell = worksheet.find(number, in_column=1)
+        if cell is None:
+            return False
+        worksheet.update(f"K{cell.row}:N{cell.row}", [[actual_kg, difference_kg, status, f"Грузоместа: {cargo_details}"]], value_input_option="USER_ENTERED")
+        return True
+    try:
+        return await asyncio.to_thread(write)
+    except Exception:
+        logger.exception("Не удалось обновить заявку в основном листе")
+        return False
 
 
 async def list_organizations(fallback: list[str]) -> list[str]:

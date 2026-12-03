@@ -18,6 +18,13 @@ def admin_menu() -> ReplyKeyboardMarkup:
 def form_menu() -> ReplyKeyboardMarkup:
     return ReplyKeyboardMarkup(keyboard=[[KeyboardButton(text="⬅️ Назад"), KeyboardButton(text="❌ Отмена")]], resize_keyboard=True)
 
+def cargo_entry_menu() -> ReplyKeyboardMarkup:
+    return ReplyKeyboardMarkup(keyboard=[
+        [KeyboardButton(text="➕ Добавить ещё грузоместо")],
+        [KeyboardButton(text="✅ Готово")],
+        [KeyboardButton(text="⬅️ Назад"), KeyboardButton(text="❌ Отмена")],
+    ], resize_keyboard=True)
+
 def product_menu(products: list[str]) -> ReplyKeyboardMarkup:
     rows = [[KeyboardButton(text=name)] for name in products]
     rows.append([KeyboardButton(text="➕ Новый товар")])
