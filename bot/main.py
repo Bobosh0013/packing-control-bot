@@ -333,7 +333,7 @@ async def request_organization(message: Message, state: FSMContext) -> None:
     if products:
         await message.answer("Выберите сохранённый товар или добавьте новый.", reply_markup=product_menu(products))
     else:
-        await message.answer("Введите название товара впервые. В следующий раз он появится кнопкой.", reply_markup=form_menu())
+        await message.answer("Введите только название товара, например: Изюм Малаяр. Артикул/SKU и граммовка вводятся отдельно на следующих шагах.", reply_markup=form_menu())
 
 
 @router.message(RequestForm.product)
@@ -351,7 +351,7 @@ async def request_product(message: Message, state: FSMContext) -> None:
         await state.set_state(RequestForm.organization)
         await message.answer("Выберите ИП/ООО для заявки.", reply_markup=organization_menu(organizations)); return
     if message.text == "➕ Новый товар":
-        await message.answer("Введите название нового товара.", reply_markup=form_menu())
+        await message.answer("Введите только название нового товара. Артикул/SKU и граммовка будут указаны отдельно.", reply_markup=form_menu())
         return
     product = message.text.strip()
     if not product:
@@ -911,8 +911,9 @@ async def marketplace_file_receive(message: Message, state: FSMContext) -> None:
         record = MarketplaceDocument(request_id=request.id, uploaded_by_user_id=user.id, file_id=message.document.file_id, file_name=message.document.file_name, caption=message.caption)
         partner = await session.get(Partner, request.partner_id)
         session.add(record); await session.commit()
+    chat_link = f'<a href="tg://user?id={message.from_user.id}">Открыть чат с отправителем</a>'
     for admin_id in settings.admin_ids:
-        await message.bot.send_document(admin_id, message.document.file_id, caption=f"📄 Файл по заявке {request.number}\nОрганизация: {partner.name if partner else 'Не указано'}\nКомментарий: {message.caption or 'не указан'}")
+        await message.bot.send_document(admin_id, message.document.file_id, caption=f"📄 Файл по заявке {request.number}\nОрганизация: {escape(partner.name if partner else 'Не указано')}\nКомментарий: {escape(message.caption or 'не указан')}\n{chat_link}", parse_mode="HTML")
     await state.clear(); await message.answer("Файл принят и отправлен администратору. Отличающиеся грузоместа переданы вместе с файлом.", reply_markup=partner_menu())
 
 
