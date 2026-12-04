@@ -558,13 +558,13 @@ async def partner_queue(message: Message) -> None:
             partner = (await session.execute(select(Partner).where(Partner.owner_user_id == user.id))).scalar_one_or_none()
             if partner:
                 requests = list((await session.execute(
-                    select(DbRequest).where(DbRequest.status == RequestStatus.IN_QUEUE).order_by(DbRequest.created_at, DbRequest.id)
-                )).scalars().all())
+                    select(DbRequest, Partner).join(Partner, Partner.id == DbRequest.partner_id).where(DbRequest.status == RequestStatus.IN_QUEUE).order_by(DbRequest.created_at, DbRequest.id)
+                )).all())
     if not requests:
         await message.answer("⏳ Очередь сейчас пуста.", reply_markup=partner_menu()); return
     await message.answer("\n".join(["<b>⏳ Ваши заявки в очереди</b>", *[
-        f"• {index}. {item.product_name}, {item.weight_category_g} г × {item.units_count} шт. = {item.total_kg} кг"
-        for index, item in enumerate(requests, 1)
+        f"• {index}. {escape(partner.name.split(' / ', 1)[0])}: {item.product_name}, {item.weight_category_g} г × {item.units_count} шт. = {item.total_kg} кг"
+        for index, (item, partner) in enumerate(requests, 1)
     ]]), parse_mode="HTML", reply_markup=partner_menu())
 
 
