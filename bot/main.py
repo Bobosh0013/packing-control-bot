@@ -8,7 +8,7 @@ from aiogram import Bot, Dispatcher, F, Router
 from aiogram.filters import Command, CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
-from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
+from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, KeyboardButton, Message, ReplyKeyboardMarkup
 from sqlalchemy import select
 from datetime import timezone
 from decimal import Decimal
@@ -25,8 +25,7 @@ settings = load_settings()
 accepted_users: set[int] = set()
 
 PARTNER_ORGANIZATIONS = [
-    "ИП Дарья", "ИП Сангинова", "ООО ФРУНАТ", "ИП Рахматов Р.Д.",
-    "ИП Рахматов Б.Д.", "ИП Ампукаев Д.Ч.", "ИП Мардонов А.",
+    "ИП Дарья", "ИП Сангинова", "ООО ФРУНАТ", "ИП Мардонов А.", "Real Comp ООО",
 ]
 
 async def available_organizations() -> list[str]:
@@ -53,6 +52,7 @@ class AccessForm(StatesGroup):
 
 
 class PaymentForm(StatesGroup):
+    organization = State()
     amount = State()
 
 
@@ -559,15 +559,71 @@ async def partner_queue(message: Message) -> None:
 
 @router.message(F.text == "📊 Сводка")
 async def summary_command(message: Message) -> None:
-    await message.answer("📊 Сводка будет сформирована по вашим заявкам: товар, фасовка, количество, плановый/фактический вес и сумма услуги.", reply_markup=admin_menu() if is_admin(message) else partner_menu())
+    keyboard = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="Последние 7 дней", callback_data="summary_period:7")],
+        [InlineKeyboardButton(text="Последний месяц", callback_data="summary_period:30")],
+    ])
+    await message.answer("📊 За какой период показать сводку?", reply_markup=keyboard)
+
+
+@router.callback_query(F.data.startswith("summary_period:"))
+async def summary_period(callback: CallbackQuery) -> None:
+    days = int(callback.data.split(":", 1)[1])
+    organizations = await available_organizations() if is_admin(callback.message) else []
+    if not is_admin(callback.message):
+        async with session_factory() as session:
+            access = (await session.execute(select(AccessRequest).where(AccessRequest.tg_id == callback.from_user.id))).scalar_one_or_none()
+        organizations = [item.strip() for item in (access.brands if access and access.brands else "").split(",") if item.strip()]
+    from bot.sheets import partner_summary
+    lines = [f"📊 <b>Сводка за {'7 дней' if days == 7 else 'месяц'}</b>"]
+    total_balance = 0.0
+    for organization in organizations:
+        items = await partner_summary(organization, days)
+        if not items:
+            continue
+        lines.append(f"\n<b>{escape(organization)}</b>")
+        for item in items:
+            balance = float(item["balance"]); total_balance += balance
+            lines.append(f"• {escape(str(item['product']))}, {item['weight']} г — {float(item['fact']):.2f} кг; услуга {float(item['fee']):.2f} ₽; оплачено {float(item['paid']):.2f} ₽; остаток {balance:.2f} ₽")
+    if len(lines) == 1:
+        lines.append("\nДанных за выбранный период пока нет.")
+    elif is_admin(callback.message):
+        lines.append(f"\n<b>Не оплачено всего: {total_balance:.2f} ₽</b>")
+    await callback.message.edit_text("\n".join(lines), parse_mode="HTML", reply_markup=admin_menu() if is_admin(callback.message) else partner_menu())
+    await callback.answer()
 
 
 @router.message(F.text == "💳 Оплатить")
 async def payment_start(message: Message, state: FSMContext) -> None:
     if not message.from_user:
         return
+    async with session_factory() as session:
+        access = (await session.execute(select(AccessRequest).where(AccessRequest.tg_id == message.from_user.id))).scalar_one_or_none()
+    organizations = [item.strip() for item in (access.brands if access and access.brands else "").split(",") if item.strip()]
+    if not organizations:
+        organizations = await available_organizations()
+    keyboard = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=org, callback_data=f"payment_org:{org}")] for org in organizations])
+    await state.set_state(PaymentForm.organization)
+    await message.answer("💳 Выберите организацию, по которой хотите посмотреть задолженность:", reply_markup=keyboard)
+
+
+@router.callback_query(F.data.startswith("payment_org:"))
+async def payment_organization(callback: CallbackQuery, state: FSMContext) -> None:
+    organization = callback.data.split(":", 1)[1]
+    from bot.sheets import partner_summary
+    items = await partner_summary(organization, 3650)
+    if not items:
+        await callback.answer("Задолженности по этой организации не найдены", show_alert=True); return
+    total = sum(float(item["balance"]) for item in items)
+    lines = [f"💳 <b>{escape(organization)}</b>", "\nВаши позиции:"]
+    for item in items:
+        lines.append(f"• {escape(str(item['product']))}, {item['weight']} г — долг {float(item['balance']):.2f} ₽")
+    lines.append(f"\n<b>Итого к оплате: {total:.2f} ₽</b>")
+    await state.update_data(organization=organization)
     await state.set_state(PaymentForm.amount)
-    await message.answer("💳 Введите сумму оплаты в рублях. После этого заявка уйдёт администратору на подтверждение.", reply_markup=form_menu())
+    await callback.message.edit_text("\n".join(lines) + "\n\nНажмите «Перевести оплату», затем укажите фактически отправленную сумму. Сумму проверяет и подтверждает администратор.", parse_mode="HTML")
+    await callback.message.answer("Выберите действие:", reply_markup=ReplyKeyboardMarkup(keyboard=[[KeyboardButton(text="💸 Перевести оплату")], [KeyboardButton(text="⬅️ Назад"), KeyboardButton(text="❌ Отмена")]], resize_keyboard=True))
+    await callback.answer()
 
 
 @router.message(PaymentForm.amount)
@@ -575,7 +631,19 @@ async def payment_amount(message: Message, state: FSMContext) -> None:
     if message.text == "❌ Отмена":
         await state.clear(); await message.answer("Оплата отменена.", reply_markup=partner_menu()); return
     if message.text == "⬅️ Назад":
-        await state.clear(); await message.answer("Вернулись в меню.", reply_markup=partner_menu()); return
+        await state.clear(); await payment_start(message, state); return
+    if message.text != "💸 Перевести оплату":
+        await message.answer("Сначала нажмите «💸 Перевести оплату».", reply_markup=form_menu()); return
+    await state.set_state(PaymentForm.organization)
+    await message.answer("Укажите фактически отправленную сумму в рублях. Её проверит администратор по поступлению денег.", reply_markup=form_menu())
+
+
+@router.message(PaymentForm.organization)
+async def payment_amount_input(message: Message, state: FSMContext) -> None:
+    if message.text == "❌ Отмена":
+        await state.clear(); await message.answer("Оплата отменена.", reply_markup=partner_menu()); return
+    if message.text == "⬅️ Назад":
+        await state.clear(); await payment_start(message, state); return
     try:
         amount = Decimal(message.text.replace(" ", "").replace(",", "."))
         if amount <= 0:
@@ -584,14 +652,17 @@ async def payment_amount(message: Message, state: FSMContext) -> None:
         await message.answer("Введите положительную сумму, например: 25000", reply_markup=form_menu()); return
     async with session_factory() as session:
         user = (await session.execute(select(User).where(User.tg_id == message.from_user.id))).scalar_one_or_none()
-        partner = (await session.execute(select(Partner).where(Partner.owner_user_id == user.id))).scalar_one_or_none() if user else None
+        data = await state.get_data(); organization = data.get("organization", "")
+        partner = (await session.execute(select(Partner).where(Partner.owner_user_id == user.id, Partner.name.like(f"{organization} /%")))).scalar_one_or_none() if user else None
+        if partner is None and user:
+            partner = (await session.execute(select(Partner).where(Partner.owner_user_id == user.id))).scalar_one_or_none()
         if not user or not partner:
             await state.clear(); await message.answer("Профиль партнёра не найден.", reply_markup=partner_menu()); return
         payment = Payment(partner_id=partner.id, created_by_user_id=user.id, amount=amount, status="PENDING")
         session.add(payment); await session.flush(); await session.commit()
         for admin_id in settings.admin_ids:
             keyboard = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="✅ Подтвердить оплату", callback_data=f"payment_confirm:{payment.id}"), InlineKeyboardButton(text="❌ Отклонить", callback_data=f"payment_reject:{payment.id}")]])
-            await message.bot.send_message(admin_id, f"💳 Запрос оплаты №{payment.id}\nПартнёр: {partner.name}\nСумма: {amount:.2f} ₽", reply_markup=keyboard)
+            await message.bot.send_message(admin_id, f"💳 Запрос оплаты №{payment.id}\nОрганизация: {organization}\nПартнёр: {partner.name}\nСумма: {amount:.2f} ₽\n\nСумма будет внесена в таблицу только после вашей проверки.", reply_markup=keyboard)
     await state.clear(); await message.answer("Оплата отправлена администратору на подтверждение.", reply_markup=partner_menu())
 
 
@@ -605,7 +676,14 @@ async def payment_confirm(callback: CallbackQuery) -> None:
         if not payment:
             await callback.answer("Платёж не найден", show_alert=True); return
         payment.status = "CONFIRMED"; payment.confirmed_at = datetime.now(timezone.utc)
-        user = await session.get(User, payment.created_by_user_id); await session.commit()
+        user = await session.get(User, payment.created_by_user_id)
+        partner = await session.get(Partner, payment.partner_id)
+        await session.commit()
+    organization = partner.name.split(" / ", 1)[0] if partner and partner.name else ""
+    from bot.sheets import apply_partner_payment
+    if not await apply_partner_payment(organization, float(payment.amount)):
+        await callback.answer("Оплата подтверждена в боте, но таблица не обновилась", show_alert=True)
+        return
     if user:
         await callback.bot.send_message(user.tg_id, f"✅ Оплата {payment.amount:.2f} ₽ подтверждена администратором.")
     await callback.message.edit_reply_markup(reply_markup=None); await callback.answer("Оплата подтверждена")

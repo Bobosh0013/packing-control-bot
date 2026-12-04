@@ -2,6 +2,8 @@ import asyncio
 import base64
 import json
 import logging
+from collections import defaultdict
+from datetime import datetime, timedelta
 
 import gspread
 import aiohttp
@@ -129,6 +131,80 @@ async def update_main_request(number: str, actual_kg: float, difference_kg: floa
         return False
 
 
+def _money(value: object) -> float:
+    try:
+        return float(str(value).replace("₽", "").replace(" ", "").replace(",", "."))
+    except (TypeError, ValueError):
+        return 0.0
+
+
+async def partner_summary(organization: str, days: int = 30) -> list[dict[str, object]]:
+    """Read and aggregate packed rows from one compact partner sheet."""
+    def read() -> list[dict[str, object]]:
+        book = _book()
+        if book is None:
+            return []
+        try:
+            rows = book.worksheet(organization.strip()).get_all_values()
+        except gspread.WorksheetNotFound:
+            return []
+        cutoff = datetime.now() - timedelta(days=days)
+        grouped: dict[tuple[str, str], dict[str, object]] = defaultdict(lambda: {"product": "", "weight": "", "fact": 0.0, "fee": 0.0, "paid": 0.0})
+        for row in rows[1:]:
+            if len(row) < 18 or not row[0]:
+                continue
+            try:
+                row_date = datetime.fromisoformat(row[1].replace("Z", "+00:00")).replace(tzinfo=None)
+            except (ValueError, TypeError):
+                row_date = datetime.now()
+            if row_date < cutoff or str(row[12]).lower() not in {"фасовано", "packed"}:
+                continue
+            key = (str(row[5]), str(row[7]))
+            item = grouped[key]
+            item["product"], item["weight"] = key
+            item["fact"] = float(item["fact"]) + _money(row[10])
+            item["fee"] = float(item["fee"]) + _money(row[15])
+            item["paid"] = float(item["paid"]) + _money(row[16])
+        for item in grouped.values():
+            item["balance"] = max(float(item["fee"]) - float(item["paid"]), 0.0)
+        return list(grouped.values())
+    try:
+        return await asyncio.to_thread(read)
+    except Exception:
+        logger.exception("Не удалось сформировать сводку контрагента")
+        return []
+
+
+async def apply_partner_payment(organization: str, amount: float) -> bool:
+    """Allocate a confirmed payment to the oldest unpaid rows in Q (Оплачено)."""
+    def write() -> bool:
+        book = _book()
+        if book is None:
+            return False
+        try:
+            worksheet = book.worksheet(organization.strip())
+        except gspread.WorksheetNotFound:
+            return False
+        rows = worksheet.get_all_values()
+        remaining = float(amount)
+        for index, row in enumerate(rows[1:], start=2):
+            if len(row) < 18 or not row[0] or remaining <= 0:
+                continue
+            fee, paid = _money(row[15]), _money(row[16])
+            due = max(fee - paid, 0.0)
+            if due <= 0:
+                continue
+            applied = min(remaining, due)
+            worksheet.update_cell(index, 17, paid + applied)
+            remaining -= applied
+        return remaining <= 0.005
+    try:
+        return await asyncio.to_thread(write)
+    except Exception:
+        logger.exception("Не удалось распределить оплату по листу контрагента")
+        return False
+
+
 async def list_organizations(fallback: list[str]) -> list[str]:
     """Return partner sheet names from Google Sheets, with a safe local fallback."""
     def read_direct() -> list[str]:
@@ -138,7 +214,7 @@ async def list_organizations(fallback: list[str]) -> list[str]:
         if credentials is None:
             return []
         book = gspread.authorize(credentials).open_by_key(settings.sheet_id)
-        reserved = {"Дашборд", "Заявки", "Справочник"}
+        reserved = {"Дашборд", "Заявки", "Справочник", "ИП Ампукаев Д.Ч.", "ИП Рахматов Р.Д.", "ИП Рахматов Б.Д."}
         return sorted({sheet.title.strip() for sheet in book.worksheets() if sheet.title.strip() not in reserved and (sheet.title.startswith("ИП ") or sheet.title.startswith("ООО "))})
 
     if settings.sheet_id and (settings.service_account_json_b64 or settings.service_account_file.exists()):
