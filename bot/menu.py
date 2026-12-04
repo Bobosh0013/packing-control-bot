@@ -5,6 +5,7 @@ def partner_menu() -> ReplyKeyboardMarkup:
         [KeyboardButton(text="📤 Отправить заявку")],
         [KeyboardButton(text="⏳ Проверить очередь"), KeyboardButton(text="📊 Сводка")],
         [KeyboardButton(text="💳 Оплатить")],
+        [KeyboardButton(text="📄 Отправить файл заявки")],
         [KeyboardButton(text="❓ Помощь")],
     ], resize_keyboard=True)
 

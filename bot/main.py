@@ -16,7 +16,7 @@ from decimal import Decimal
 from bot.config import load_settings
 from bot.db import get_session, init_database, session_factory
 from bot.menu import access_submit_menu, admin_menu, cargo_entry_menu, comment_menu, confirm_menu, contact_menu, form_menu, marketplace_menu, organization_menu, partner_menu, partner_menu_for_access, product_menu, regulation_menu, role_menu, sku_menu, weight_menu
-from bot.models import AccessRequest, CargoReport, Partner, Payment, Product, Request as DbRequest, RequestStatus, User
+from bot.models import AccessRequest, CargoReport, MarketplaceDocument, Partner, Payment, Product, Request as DbRequest, RequestStatus, User
 from bot.sheets import append_request, list_organizations
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(message)s")
@@ -54,6 +54,11 @@ class AccessForm(StatesGroup):
 class PaymentForm(StatesGroup):
     organization = State()
     amount = State()
+
+
+class FileForm(StatesGroup):
+    request_id = State()
+    document = State()
 
 
 class CargoForm(StatesGroup):
@@ -120,7 +125,7 @@ async def start(message: Message) -> None:
         if not access or access.status != "approved" or not user or not user.is_active:
             await stateless_access_request(message)
             return
-    if message.from_user.id not in accepted_users:
+    if not user.regulation_accepted_at:
         await message.answer(
             f"Добро пожаловать в «{settings.app_name}»!\n\nПеред началом работы ознакомьтесь с регламентом.",
         )
@@ -249,6 +254,11 @@ async def access_reject(callback: CallbackQuery) -> None:
 async def accept_regulation(message: Message) -> None:
     if message.from_user:
         accepted_users.add(message.from_user.id)
+        async with session_factory() as session:
+            user = (await session.execute(select(User).where(User.tg_id == message.from_user.id))).scalar_one_or_none()
+            if user:
+                user.regulation_accepted_at = datetime.now(timezone.utc)
+                await session.commit()
     await message.answer("Регламент принят. Теперь можно работать.", reply_markup=admin_menu() if is_admin(message) else partner_menu())
 
 
@@ -460,9 +470,10 @@ async def request_confirm(message: Message, state: FSMContext) -> None:
         ))).scalar_one_or_none()
         if existing_product is None:
             session.add(Product(owner_user_id=user.id, name=data["product"]))
-        partner = (await session.execute(select(Partner).where(Partner.owner_user_id == user.id))).scalar_one_or_none()
+        organization = data.get("organization", "Партнёр")
+        partner = (await session.execute(select(Partner).where(Partner.name == f"{organization} / {user.id}"))).scalar_one_or_none()
         if partner is None:
-            partner = Partner(name=f"{data.get('organization', 'Партнёр')} / {message.from_user.id}", owner_user_id=user.id, marketplaces="[]")
+            partner = Partner(name=f"{organization} / {user.id}", owner_user_id=user.id, marketplaces="[]")
             session.add(partner); await session.flush()
         total = Decimal(data["units"] * data["weight"]) / Decimal(1000)
         request = DbRequest(
@@ -547,13 +558,13 @@ async def partner_queue(message: Message) -> None:
             partner = (await session.execute(select(Partner).where(Partner.owner_user_id == user.id))).scalar_one_or_none()
             if partner:
                 requests = list((await session.execute(
-                    select(DbRequest).where(DbRequest.partner_id == partner.id, DbRequest.status == RequestStatus.IN_QUEUE).order_by(DbRequest.created_at, DbRequest.id)
+                    select(DbRequest).where(DbRequest.status == RequestStatus.IN_QUEUE).order_by(DbRequest.created_at, DbRequest.id)
                 )).scalars().all())
     if not requests:
-        await message.answer("⏳ Ваших заявок в очереди сейчас нет.", reply_markup=partner_menu()); return
+        await message.answer("⏳ Очередь сейчас пуста.", reply_markup=partner_menu()); return
     await message.answer("\n".join(["<b>⏳ Ваши заявки в очереди</b>", *[
-        f"• {item.number}: {item.product_name}, {item.weight_category_g} г × {item.units_count} шт. = {item.total_kg} кг"
-        for item in requests
+        f"• {index}. {item.product_name}, {item.weight_category_g} г × {item.units_count} шт. = {item.total_kg} кг"
+        for index, item in enumerate(requests, 1)
     ]]), parse_mode="HTML", reply_markup=partner_menu())
 
 
@@ -561,6 +572,7 @@ async def partner_queue(message: Message) -> None:
 async def summary_command(message: Message) -> None:
     keyboard = InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="Последние 7 дней", callback_data="summary_period:7")],
+        [InlineKeyboardButton(text="Последние 2 недели", callback_data="summary_period:14")],
         [InlineKeyboardButton(text="Последний месяц", callback_data="summary_period:30")],
     ])
     await message.answer("📊 За какой период показать сводку?", reply_markup=keyboard)
@@ -575,7 +587,8 @@ async def summary_period(callback: CallbackQuery) -> None:
             access = (await session.execute(select(AccessRequest).where(AccessRequest.tg_id == callback.from_user.id))).scalar_one_or_none()
         organizations = [item.strip() for item in (access.brands if access and access.brands else "").split(",") if item.strip()]
     from bot.sheets import partner_summary
-    lines = [f"📊 <b>Сводка за {'7 дней' if days == 7 else 'месяц'}</b>"]
+    period_label = {7: "7 дней", 14: "2 недели", 30: "месяц"}.get(days, f"{days} дней")
+    lines = [f"📊 <b>Сводка за {period_label}</b>"]
     total_balance = 0.0
     for organization in organizations:
         items = await partner_summary(organization, days)
@@ -654,8 +667,9 @@ async def payment_amount_input(message: Message, state: FSMContext) -> None:
         user = (await session.execute(select(User).where(User.tg_id == message.from_user.id))).scalar_one_or_none()
         data = await state.get_data(); organization = data.get("organization", "")
         partner = (await session.execute(select(Partner).where(Partner.owner_user_id == user.id, Partner.name.like(f"{organization} /%")))).scalar_one_or_none() if user else None
-        if partner is None and user:
-            partner = (await session.execute(select(Partner).where(Partner.owner_user_id == user.id))).scalar_one_or_none()
+        if partner is None and user and organization:
+            partner = Partner(name=f"{organization} / {user.id}", owner_user_id=user.id, marketplaces="[]")
+            session.add(partner); await session.flush()
         if not user or not partner:
             await state.clear(); await message.answer("Профиль партнёра не найден.", reply_markup=partner_menu()); return
         payment = Payment(partner_id=partner.id, created_by_user_id=user.id, amount=amount, status="PENDING")
@@ -863,6 +877,48 @@ async def cargo_confirm(message: Message, state: FSMContext) -> None:
             parse_mode="HTML",
         )
     await state.clear(); await message.answer("Грузоместа сохранены, партнёр уведомлён.", reply_markup=admin_menu())
+
+
+@router.message(F.text == "📄 Отправить файл заявки")
+async def marketplace_file_start(message: Message, state: FSMContext) -> None:
+    if not message.from_user:
+        return
+    async with session_factory() as session:
+        user = (await session.execute(select(User).where(User.tg_id == message.from_user.id))).scalar_one_or_none()
+        requests = list((await session.execute(select(DbRequest).where(DbRequest.created_by_user_id == user.id, DbRequest.status == RequestStatus.PACKED).order_by(DbRequest.created_at.desc()))).scalars().all()) if user else []
+    if not requests:
+        await message.answer("Нет отработанных заявок, к которым можно прикрепить файл.", reply_markup=partner_menu()); return
+    keyboard = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=f"{item.number} · {item.product_name} · {item.weight_category_g} г", callback_data=f"file_request:{item.id}")] for item in requests])
+    await message.answer("Выберите отработанную заявку и отправьте PDF/файл маркетплейса:", reply_markup=keyboard)
+
+
+@router.callback_query(F.data.startswith("file_request:"))
+async def marketplace_file_select(callback: CallbackQuery, state: FSMContext) -> None:
+    request_id = int(callback.data.split(":", 1)[1])
+    await state.update_data(request_id=request_id); await state.set_state(FileForm.document)
+    await callback.message.answer("Отправьте PDF или файл заявки маркетплейса. В подписи укажите отличающиеся грузоместа; если все одинаковые — напишите «все одинаковые».", reply_markup=form_menu())
+    await callback.answer()
+
+
+@router.message(FileForm.document, F.document)
+async def marketplace_file_receive(message: Message, state: FSMContext) -> None:
+    data = await state.get_data()
+    async with session_factory() as session:
+        user = (await session.execute(select(User).where(User.tg_id == message.from_user.id))).scalar_one_or_none()
+        request = await session.get(DbRequest, int(data["request_id"]))
+        if not user or not request:
+            await state.clear(); await message.answer("Заявка не найдена.", reply_markup=partner_menu()); return
+        record = MarketplaceDocument(request_id=request.id, uploaded_by_user_id=user.id, file_id=message.document.file_id, file_name=message.document.file_name, caption=message.caption)
+        partner = await session.get(Partner, request.partner_id)
+        session.add(record); await session.commit()
+    for admin_id in settings.admin_ids:
+        await message.bot.send_document(admin_id, message.document.file_id, caption=f"📄 Файл по заявке {request.number}\nОрганизация: {partner.name if partner else 'Не указано'}\nКомментарий: {message.caption or 'не указан'}")
+    await state.clear(); await message.answer("Файл принят и отправлен администратору. Отличающиеся грузоместа переданы вместе с файлом.", reply_markup=partner_menu())
+
+
+@router.message(FileForm.document)
+async def marketplace_file_wrong_type(message: Message) -> None:
+    await message.answer("Отправьте именно PDF или другой файл документом. Фото и текст сюда не подходят.", reply_markup=form_menu())
 
 
 @router.message(F.text.in_({"⏳ Очередь", "📦 Грузоместа"}))
