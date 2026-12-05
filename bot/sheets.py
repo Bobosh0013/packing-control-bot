@@ -73,7 +73,7 @@ async def append_request(row: list[object]) -> bool:
 
 
 async def append_partner_request(organization: str, row: list[object]) -> bool:
-    """Append the same accepted request to the organization's compact sheet."""
+    """Partner sheets are formula views of the main request register."""
     def write() -> bool:
         book = _book()
         if book is None:
@@ -82,16 +82,8 @@ async def append_partner_request(organization: str, row: list[object]) -> bool:
             worksheet = book.worksheet(organization.strip())
         except gspread.WorksheetNotFound:
             return False
-        normalized = list(row)
-        # A partner row has five cargo-place columns before fact/difference/status/comment.
-        if len(normalized) < 19:
-            normalized.extend([""] * (19 - len(normalized)))
-        # Финансовый блок партнёра: тариф 8 ₽ за фактическую упаковку,
-        # сумма и остаток считаются самой таблицей после фасовки.
-        target_row = len(worksheet.get_all_values()) + 1
-        normalized = normalized[:19]
-        normalized.extend([8, f"=P{target_row}*T{target_row}", "", f"=U{target_row}-V{target_row}"])
-        worksheet.append_row(["" if value is None else value for value in normalized], value_input_option="USER_ENTERED")
+        # A:S is populated by FILTER from the main `Заявки` sheet.
+        # Do not append a second copy: it creates duplicates and breaks totals.
         return True
     try:
         return await asyncio.to_thread(write)
@@ -110,12 +102,7 @@ async def update_partner_request(organization: str, number: str, actual_units: i
             worksheet = book.worksheet(organization.strip())
         except gspread.WorksheetNotFound:
             return False
-        cell = worksheet.find(number, in_column=1)
-        if cell is None:
-            return False
-        cargo_values = [f"={boxes}*{units}" for boxes, units in cargo_groups[:5]]
-        cargo_values.extend([""] * (5 - len(cargo_values)))
-        worksheet.update(f"K{cell.row}:S{cell.row}", [cargo_values + [f"=SUM(K{cell.row}:O{cell.row})", f"=P{cell.row}-I{cell.row}", status, f"Грузоместа: {cargo_details}"]], value_input_option="USER_ENTERED")
+        # Cargo/status are written once to `Заявки`; the partner view mirrors it.
         return True
     try:
         return await asyncio.to_thread(write)
