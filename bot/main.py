@@ -15,7 +15,7 @@ from decimal import Decimal
 
 from bot.config import load_settings
 from bot.db import get_session, init_database, session_factory
-from bot.menu import access_submit_menu, admin_menu, cargo_entry_menu, comment_menu, confirm_menu, contact_menu, form_menu, marketplace_menu, organization_menu, partner_menu, partner_menu_for_access, product_menu, regulation_menu, role_menu, sku_menu, weight_menu
+from bot.menu import access_submit_menu, admin_menu, cargo_entry_menu, cargo_result_menu, comment_menu, confirm_menu, contact_menu, form_menu, marketplace_menu, organization_menu, partner_menu, partner_menu_for_access, product_menu, regulation_menu, role_menu, sku_menu, weight_menu
 from bot.models import AccessRequest, CargoReport, MarketplaceDocument, Partner, Payment, Product, Request as DbRequest, RequestStatus, User
 from bot.sheets import append_request, list_organizations
 
@@ -723,7 +723,7 @@ async def cargo_start(message: Message) -> None:
     if not is_admin(message):
         await message.answer("Раздел доступен только администратору."); return
     async with session_factory() as session:
-        requests = list((await session.execute(select(DbRequest).where(DbRequest.status.in_([RequestStatus.IN_QUEUE, RequestStatus.IN_WORK])).order_by(DbRequest.created_at, DbRequest.id))).scalars().all())
+        requests = list((await session.execute(select(DbRequest).where(DbRequest.status.in_([RequestStatus.IN_QUEUE, RequestStatus.IN_WORK, RequestStatus.PACKING])).order_by(DbRequest.created_at, DbRequest.id))).scalars().all())
     if not requests:
         await message.answer("Нет заявок для грузомест.", reply_markup=admin_menu()); return
     keyboard = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=f"{item.number} · {item.product_name}", callback_data=f"cargo_select:{item.id}")] for item in requests])
@@ -811,8 +811,10 @@ async def cargo_preview(message: Message, state: FSMContext) -> None:
         f"Товар: {request.product_name}\nГрузоместа: {details}\n"
         f"Итого: {actual_units} шт. / {actual_kg:.2f} кг\n"
         f"План: {request.units_count} шт. / {float(request.total_kg):.2f} кг\n"
-        f"Отклонение: {diff_units:+d} шт.\n\nПодтвердите отправку партнёру.",
-        parse_mode="HTML", reply_markup=confirm_menu())
+        f"Отклонение к полной заявке: {diff_units:+d} шт.\n"
+        f"Остаток к фасовке: {max(request.units_count - actual_units, 0)} шт.\n\n"
+        "Выберите: завершить заявку полностью или отправить частичный результат.",
+        parse_mode="HTML", reply_markup=cargo_result_menu())
 
 
 @router.message(CargoForm.confirm)
@@ -821,8 +823,9 @@ async def cargo_confirm(message: Message, state: FSMContext) -> None:
         await state.clear(); await message.answer("Отправка грузомест отменена.", reply_markup=admin_menu()); return
     if message.text == "⬅️ Назад":
         await state.set_state(CargoForm.boxes); await message.answer("Введите количество коробок следующей группы или нажмите «✅ Готово».", reply_markup=cargo_entry_menu()); return
-    if message.text != "✅ Утверждено / Подтвердить":
-        await message.answer("Нажмите кнопку подтверждения.", reply_markup=confirm_menu()); return
+    if message.text not in {"✅ Фасовка завершена", "🟠 Отправить частичную фасовку"}:
+        await message.answer("Выберите завершённую или частичную фасовку.", reply_markup=cargo_result_menu()); return
+    is_partial = message.text == "🟠 Отправить частичную фасовку"
     data = await state.get_data(); raw_details = data["cargo_details"]; actual_units = int(data["actual_units"])
 
     async with session_factory() as session:
@@ -838,14 +841,15 @@ async def cargo_confirm(message: Message, state: FSMContext) -> None:
             f"Отклонение: {difference_units:+d} шт. / {difference_kg:+.2f} кг"
         )
         session.add(CargoReport(request_id=request.id, details=normalized))
-        request.status = RequestStatus.PACKED
+        request.status = RequestStatus.PACKING if is_partial else RequestStatus.PACKED
         user = await session.get(User, request.created_by_user_id)
         partner = await session.get(Partner, request.partner_id)
         await session.commit()
     from bot.sheets import append_partner_request, update_main_request, update_partner_request
     organization = partner.name.split(" / ", 1)[0] if partner and partner.name else ""
-    main_ok = await update_main_request(request.number, actual_kg, difference_kg, "Фасовано", raw_details)
-    partner_ok = await update_partner_request(organization, request.number, actual_kg, difference_kg, "Фасовано", raw_details)
+    sheet_status = "Фасуется частично" if is_partial else "Фасовано"
+    main_ok = await update_main_request(request.number, actual_kg, difference_kg, sheet_status, raw_details)
+    partner_ok = await update_partner_request(organization, request.number, actual_kg, difference_kg, sheet_status, raw_details)
     if not partner_ok and organization:
         # Старые заявки могли быть приняты до появления синхронизации листа контрагента.
         # Восстанавливаем строку и сразу применяем результат фасовки.
@@ -853,7 +857,7 @@ async def cargo_confirm(message: Message, state: FSMContext) -> None:
             request.number, request.created_at.isoformat(timespec="minutes") if request.created_at else "",
             organization, user.fio if user else str(request.created_by_user_id), request.marketplace,
             request.product_name, request.sku or "", request.weight_category_g, request.units_count,
-            float(request.total_kg), actual_kg, difference_kg, "Фасовано", f"Грузоместа: {raw_details}",
+            float(request.total_kg), actual_kg, difference_kg, sheet_status, f"Грузоместа: {raw_details}",
         ]
         if await append_partner_request(organization, fallback_row):
             partner_ok = True
@@ -863,17 +867,19 @@ async def cargo_confirm(message: Message, state: FSMContext) -> None:
         sign = "совпадает с планом" if difference_units == 0 else f"отклонение {difference_units:+d} шт."
         await message.bot.send_message(
             user.tg_id,
-            f"📦 <b>Заявка {request.number} отработана</b>\n\n"
+            f"📦 <b>{'Частичная фасовка по заявке' if is_partial else 'Заявка'} {request.number}</b>\n\n"
             f"Товар: {request.product_name}\n"
             f"Фасовка: {request.weight_category_g} г\n"
             f"План: {request.units_count} шт. / {float(request.total_kg):.2f} кг\n"
-            f"Фактически по грузоместам: {actual_units} шт. / {actual_kg:.2f} кг\n"
+            f"Фактически готово сейчас: {actual_units} шт. / {actual_kg:.2f} кг\n"
+            f"Осталось по заявке: {max(request.units_count - actual_units, 0)} шт. / {max(float(request.total_kg) - actual_kg, 0):.2f} кг\n"
             f"{sign}\n\n"
             f"Грузоместа:\n{escape(raw_details)}\n\n"
             "⚠️ <b>Перед оформлением отправки согласуйте со складом дату отправки "
             f"товара на {request.marketplace}.</b>\n"
             "Уточните распределительный центр (например, Щербинка или Внуково), "
-            "затем получите подтверждение склада и сообщите ему, что заявка готова к отправке.",
+            "затем получите подтверждение склада и сообщите ему, что готовую часть можно отправлять. "
+            + ("Оставшаяся часть заявки будет дофасована отдельно, после чего склад отправит новое уведомление." if is_partial else "Заявка полностью отфасована и готова к отправке."),
             parse_mode="HTML",
         )
     await state.clear(); await message.answer("Грузоместа сохранены, партнёр уведомлён.", reply_markup=admin_menu())

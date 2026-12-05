@@ -26,6 +26,13 @@ def cargo_entry_menu() -> ReplyKeyboardMarkup:
         [KeyboardButton(text="⬅️ Назад"), KeyboardButton(text="❌ Отмена")],
     ], resize_keyboard=True)
 
+def cargo_result_menu() -> ReplyKeyboardMarkup:
+    return ReplyKeyboardMarkup(keyboard=[
+        [KeyboardButton(text="✅ Фасовка завершена")],
+        [KeyboardButton(text="🟠 Отправить частичную фасовку")],
+        [KeyboardButton(text="⬅️ Назад"), KeyboardButton(text="❌ Отмена")],
+    ], resize_keyboard=True)
+
 def product_menu(products: list[str]) -> ReplyKeyboardMarkup:
     rows = [[KeyboardButton(text=name)] for name in products]
     rows.append([KeyboardButton(text="➕ Новый товар")])
