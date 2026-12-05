@@ -86,6 +86,11 @@ async def append_partner_request(organization: str, row: list[object]) -> bool:
         # A partner row has five cargo-place columns before fact/difference/status/comment.
         if len(normalized) < 19:
             normalized.extend([""] * (19 - len(normalized)))
+        # Финансовый блок партнёра: тариф 8 ₽ за фактическую упаковку,
+        # сумма и остаток считаются самой таблицей после фасовки.
+        target_row = len(worksheet.get_all_values()) + 1
+        normalized = normalized[:19]
+        normalized.extend([8, f"=P{target_row}*T{target_row}", "", f"=U{target_row}-V{target_row}"])
         worksheet.append_row(["" if value is None else value for value in normalized], value_input_option="USER_ENTERED")
         return True
     try:

@@ -25,7 +25,7 @@ settings = load_settings()
 accepted_users: set[int] = set()
 
 PARTNER_ORGANIZATIONS = [
-    "ИП Дарья", "ИП Сангинова", "ООО ФРУНАТ", "ИП Мардонов А.", "Real Comp ООО",
+    "ИП Дарья", "ИП Сангинова", "ООО ФРУНАТ", "ИП Мардонов А.", "ООО RealComp",
 ]
 
 async def available_organizations() -> list[str]:
