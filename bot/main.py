@@ -511,7 +511,7 @@ async def approve_request(callback: CallbackQuery) -> None:
         now = datetime.now().isoformat(timespec="minutes")
         row = [request.number, now, organization, user.fio or str(user.tg_id),
                request.marketplace, request.product_name, request.sku or "", request.weight_category_g,
-               request.units_count, float(request.total_kg), "", "", "В очереди", request.comment or ""]
+               request.units_count, float(request.total_kg), "", "", "", "", "", "", "", "В очереди", request.comment or ""]
         if not await append_request(row):
             await callback.answer("Google Таблица не подтвердила запись. Проверьте доступ сервисного аккаунта и JSON-файл.", show_alert=True)
             return
@@ -827,6 +827,7 @@ async def cargo_confirm(message: Message, state: FSMContext) -> None:
         await message.answer("Выберите завершённую или частичную фасовку.", reply_markup=cargo_result_menu()); return
     is_partial = message.text == "🟠 Отправить частичную фасовку"
     data = await state.get_data(); raw_details = data["cargo_details"]; actual_units = int(data["actual_units"])
+    cargo_groups = data.get("cargo_groups", [])
 
     async with session_factory() as session:
         request = await session.get(DbRequest, int(data["request_id"]))
@@ -848,16 +849,18 @@ async def cargo_confirm(message: Message, state: FSMContext) -> None:
     from bot.sheets import append_partner_request, update_main_request, update_partner_request
     organization = partner.name.split(" / ", 1)[0] if partner and partner.name else ""
     sheet_status = "Фасуется частично" if is_partial else "Фасовано"
-    main_ok = await update_main_request(request.number, actual_kg, difference_kg, sheet_status, raw_details)
-    partner_ok = await update_partner_request(organization, request.number, actual_kg, difference_kg, sheet_status, raw_details)
+    main_ok = await update_main_request(request.number, actual_units, difference_units, sheet_status, raw_details, cargo_groups)
+    partner_ok = await update_partner_request(organization, request.number, actual_units, difference_units, sheet_status, raw_details, cargo_groups)
     if not partner_ok and organization:
         # Старые заявки могли быть приняты до появления синхронизации листа контрагента.
         # Восстанавливаем строку и сразу применяем результат фасовки.
+        cargo_values = [f"={boxes}*{units}" for boxes, units in cargo_groups[:5]]
+        cargo_values.extend([""] * (5 - len(cargo_values)))
         fallback_row = [
             request.number, request.created_at.isoformat(timespec="minutes") if request.created_at else "",
             organization, user.fio if user else str(request.created_by_user_id), request.marketplace,
             request.product_name, request.sku or "", request.weight_category_g, request.units_count,
-            float(request.total_kg), actual_kg, difference_kg, sheet_status, f"Грузоместа: {raw_details}",
+            float(request.total_kg), *cargo_values, actual_units, difference_units, sheet_status, f"Грузоместа: {raw_details}",
         ]
         if await append_partner_request(organization, fallback_row):
             partner_ok = True

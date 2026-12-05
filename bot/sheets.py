@@ -82,7 +82,11 @@ async def append_partner_request(organization: str, row: list[object]) -> bool:
             worksheet = book.worksheet(organization.strip())
         except gspread.WorksheetNotFound:
             return False
-        worksheet.append_row(["" if value is None else value for value in row] + ["", "", "", ""], value_input_option="USER_ENTERED")
+        normalized = list(row)
+        # A partner row has five cargo-place columns before fact/difference/status/comment.
+        if len(normalized) < 19:
+            normalized.extend([""] * (19 - len(normalized)))
+        worksheet.append_row(["" if value is None else value for value in normalized], value_input_option="USER_ENTERED")
         return True
     try:
         return await asyncio.to_thread(write)
@@ -91,7 +95,7 @@ async def append_partner_request(organization: str, row: list[object]) -> bool:
         return False
 
 
-async def update_partner_request(organization: str, number: str, actual_kg: float, difference_kg: float, status: str, cargo_details: str) -> bool:
+async def update_partner_request(organization: str, number: str, actual_units: int, difference_units: int, status: str, cargo_details: str, cargo_groups: list[list[int]]) -> bool:
     """Update fact/status/comment in a partner sheet row by request number."""
     def write() -> bool:
         book = _book()
@@ -104,7 +108,9 @@ async def update_partner_request(organization: str, number: str, actual_kg: floa
         cell = worksheet.find(number, in_column=1)
         if cell is None:
             return False
-        worksheet.update(f"K{cell.row}:N{cell.row}", [[actual_kg, difference_kg, status, f"Грузоместа: {cargo_details}"]], value_input_option="USER_ENTERED")
+        cargo_values = [f"={boxes}*{units}" for boxes, units in cargo_groups[:5]]
+        cargo_values.extend([""] * (5 - len(cargo_values)))
+        worksheet.update(f"K{cell.row}:S{cell.row}", [cargo_values + [f"=SUM(K{cell.row}:O{cell.row})", f"=P{cell.row}-I{cell.row}", status, f"Грузоместа: {cargo_details}"]], value_input_option="USER_ENTERED")
         return True
     try:
         return await asyncio.to_thread(write)
@@ -113,7 +119,7 @@ async def update_partner_request(organization: str, number: str, actual_kg: floa
         return False
 
 
-async def update_main_request(number: str, actual_kg: float, difference_kg: float, status: str, cargo_details: str) -> bool:
+async def update_main_request(number: str, actual_units: int, difference_units: int, status: str, cargo_details: str, cargo_groups: list[list[int]]) -> bool:
     """Update fact/status/comment in the main Заявки sheet."""
     def write() -> bool:
         worksheet = _worksheet()
@@ -122,7 +128,9 @@ async def update_main_request(number: str, actual_kg: float, difference_kg: floa
         cell = worksheet.find(number, in_column=1)
         if cell is None:
             return False
-        worksheet.update(f"K{cell.row}:N{cell.row}", [[actual_kg, difference_kg, status, f"Грузоместа: {cargo_details}"]], value_input_option="USER_ENTERED")
+        cargo_values = [f"={boxes}*{units}" for boxes, units in cargo_groups[:5]]
+        cargo_values.extend([""] * (5 - len(cargo_values)))
+        worksheet.update(f"K{cell.row}:S{cell.row}", [cargo_values + [f"=SUM(K{cell.row}:O{cell.row})", f"=P{cell.row}-I{cell.row}", status, f"Грузоместа: {cargo_details}"]], value_input_option="USER_ENTERED")
         return True
     try:
         return await asyncio.to_thread(write)
@@ -151,20 +159,20 @@ async def partner_summary(organization: str, days: int = 30) -> list[dict[str, o
         cutoff = datetime.now() - timedelta(days=days)
         grouped: dict[tuple[str, str], dict[str, object]] = defaultdict(lambda: {"product": "", "weight": "", "fact": 0.0, "fee": 0.0, "paid": 0.0})
         for row in rows[1:]:
-            if len(row) < 18 or not row[0]:
+            if len(row) < 23 or not row[0]:
                 continue
             try:
                 row_date = datetime.fromisoformat(row[1].replace("Z", "+00:00")).replace(tzinfo=None)
             except (ValueError, TypeError):
                 row_date = datetime.now()
-            if row_date < cutoff or str(row[12]).lower() not in {"фасовано", "packed"}:
+            if row_date < cutoff or str(row[17]).lower() not in {"фасовано", "packed"}:
                 continue
             key = (str(row[5]), str(row[7]))
             item = grouped[key]
             item["product"], item["weight"] = key
-            item["fact"] = float(item["fact"]) + _money(row[10])
-            item["fee"] = float(item["fee"]) + _money(row[15])
-            item["paid"] = float(item["paid"]) + _money(row[16])
+            item["fact"] = float(item["fact"]) + _money(row[15])
+            item["fee"] = float(item["fee"]) + _money(row[19])
+            item["paid"] = float(item["paid"]) + _money(row[21])
         for item in grouped.values():
             item["balance"] = max(float(item["fee"]) - float(item["paid"]), 0.0)
         return list(grouped.values())
@@ -188,14 +196,14 @@ async def apply_partner_payment(organization: str, amount: float) -> bool:
         rows = worksheet.get_all_values()
         remaining = float(amount)
         for index, row in enumerate(rows[1:], start=2):
-            if len(row) < 18 or not row[0] or remaining <= 0:
+            if len(row) < 23 or not row[0] or remaining <= 0:
                 continue
-            fee, paid = _money(row[15]), _money(row[16])
+            fee, paid = _money(row[19]), _money(row[21])
             due = max(fee - paid, 0.0)
             if due <= 0:
                 continue
             applied = min(remaining, due)
-            worksheet.update_cell(index, 17, paid + applied)
+            worksheet.update_cell(index, 22, paid + applied)
             remaining -= applied
         return remaining <= 0.005
     try:
