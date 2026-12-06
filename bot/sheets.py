@@ -30,6 +30,20 @@ async def create_partner_sheet(organization: str) -> bool:
             return False
         sheet = book.add_worksheet(title=name, rows=1000, cols=len(PARTNER_HEADERS))
         sheet.update("A1:W1", [PARTNER_HEADERS], value_input_option="USER_ENTERED")
+        # Построчное зеркало `Заявки`: не используем разлив FILTER/QUERY,
+        # чтобы скрытые/сгруппированные колонки не создавали #REF!.
+        columns = list("ABCDEFGHIJKLMNOPQRS")
+        rows = []
+        for row_number in range(2, 101):
+            rows.append([
+                f'=IF(\'Заявки\'!$C{row_number}="{name}";\'Заявки\'!{column}{row_number};"")'
+                for column in columns
+            ])
+        sheet.update("A2:S100", rows, value_input_option="USER_ENTERED")
+        financial = []
+        for row_number in range(2, 101):
+            financial.append([8, f'=IF(A{row_number}="";"";P{row_number}*T{row_number})', "", f'=IF(A{row_number}="";"";U{row_number}-N(V{row_number}))'])
+        sheet.update("T2:W100", financial, value_input_option="USER_ENTERED")
         return True
     try:
         return await asyncio.to_thread(create)
