@@ -16,7 +16,7 @@ logger = logging.getLogger(__name__)
 settings = load_settings()
 SCOPES = ["https://www.googleapis.com/auth/spreadsheets"]
 
-PARTNER_HEADERS = ["№", "Дата подачи", "Организация", "Менеджер / роль", "Маркетплейс", "Товар", "SKU", "Вес, г", "План, шт.", "План, кг", "Грузоместо 1, шт.", "Грузоместо 2, шт.", "Грузоместо 3, шт.", "Грузоместо 4, шт.", "Грузоместо 5, шт.", "Факт, шт.", "Расхождение, шт.", "Статус", "Комментарий", "Тариф, ₽/шт", "Сумма услуги, ₽", "Оплачено, ₽", "Остаток, ₽"]
+PARTNER_HEADERS = ["№", "Дата подачи", "Организация", "Менеджер / роль", "Маркетплейс", "Товар", "SKU", "Вес, г", "План, шт.", "План, кг", "Грузоместо 1, шт.", "Грузоместо 2, шт.", "Грузоместо 3, шт.", "Грузоместо 4, шт.", "Грузоместо 5, шт.", "Факт, шт.", "Расхождение, шт.", "Статус", "Тариф, ₽/шт", "Сумма услуги, ₽", "Оплачено, ₽", "Остаток, ₽", "Комментарий"]
 
 
 async def create_partner_sheet(organization: str) -> bool:
@@ -32,18 +32,18 @@ async def create_partner_sheet(organization: str) -> bool:
         sheet.update("A1:W1", [PARTNER_HEADERS], value_input_option="USER_ENTERED")
         # Построчное зеркало `Заявки`: не используем разлив FILTER/QUERY,
         # чтобы скрытые/сгруппированные колонки не создавали #REF!.
-        columns = list("ABCDEFGHIJKLMNOPQRS")
+        columns = list("ABCDEFGHIJKLMNOPQR")
         rows = []
         for row_number in range(2, 101):
             rows.append([
                 f'=IF(\'Заявки\'!$C{row_number}="{name}";\'Заявки\'!{column}{row_number};"")'
                 for column in columns
             ])
-        sheet.update("A2:S100", rows, value_input_option="USER_ENTERED")
+        sheet.update("A2:R100", rows, value_input_option="USER_ENTERED")
         financial = []
         for row_number in range(2, 101):
-            financial.append([8, f'=IF(A{row_number}="";"";P{row_number}*T{row_number})', "", f'=IF(A{row_number}="";"";U{row_number}-N(V{row_number}))'])
-        sheet.update("T2:W100", financial, value_input_option="USER_ENTERED")
+            financial.append([8, f'=IF(A{row_number}="";"";P{row_number}*S{row_number})', "", f'=IF(A{row_number}="";"";T{row_number}-N(U{row_number}))', f'=IF(\'Заявки\'!$C{row_number}="{name}";\'Заявки\'!S{row_number};"")'])
+        sheet.update("S2:W100", financial, value_input_option="USER_ENTERED")
         return True
     try:
         return await asyncio.to_thread(create)
@@ -219,7 +219,7 @@ async def partner_summary(organization: str, days: int = 30) -> list[dict[str, o
             item["product"], item["weight"] = key
             item["fact"] = float(item["fact"]) + _money(row[15])
             item["fee"] = float(item["fee"]) + _money(row[19])
-            item["paid"] = float(item["paid"]) + _money(row[21])
+            item["paid"] = float(item["paid"]) + _money(row[20])
         for item in grouped.values():
             item["balance"] = max(float(item["fee"]) - float(item["paid"]), 0.0)
         return list(grouped.values())
@@ -245,12 +245,12 @@ async def apply_partner_payment(organization: str, amount: float) -> bool:
         for index, row in enumerate(rows[1:], start=2):
             if len(row) < 23 or not row[0] or remaining <= 0:
                 continue
-            fee, paid = _money(row[19]), _money(row[21])
+            fee, paid = _money(row[19]), _money(row[20])
             due = max(fee - paid, 0.0)
             if due <= 0:
                 continue
             applied = min(remaining, due)
-            worksheet.update_cell(index, 22, paid + applied)
+            worksheet.update_cell(index, 21, paid + applied)
             remaining -= applied
         return remaining <= 0.005
     try:
