@@ -42,7 +42,7 @@ async def create_partner_sheet(organization: str) -> bool:
         sheet.update("A2:R100", rows, value_input_option="USER_ENTERED")
         financial = []
         for row_number in range(2, 101):
-            financial.append([8, f'=IF(A{row_number}="";"";P{row_number}*S{row_number})', "", f'=IF(A{row_number}="";"";T{row_number}-N(U{row_number}))', f'=IF(\'Заявки\'!$C{row_number}="{name}";\'Заявки\'!S{row_number};"")'])
+            financial.append([8, f'=IF(A{row_number}="";"";P{row_number}*S{row_number})', "", f'=IF(A{row_number}="";"";N(U{row_number})-T{row_number})', f'=IF(\'Заявки\'!$C{row_number}="{name}";\'Заявки\'!S{row_number};"")'])
         sheet.update("S2:W100", financial, value_input_option="USER_ENTERED")
         return True
     try:
