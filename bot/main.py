@@ -482,7 +482,10 @@ async def request_confirm(message: Message, state: FSMContext) -> None:
             total_kg=total, marketplace=data["marketplace"], status=RequestStatus.PENDING_APPROVAL,
             comment=data.get("comment"),
         )
-        session.add(request); await session.flush(); request.number = f"З-{request.id:04d}"; await session.commit()
+        session.add(request); await session.flush()
+        from bot.sheets import next_request_number
+        request.number = await next_request_number(request.id)
+        await session.commit()
         access = (await session.execute(select(AccessRequest).where(AccessRequest.tg_id == message.from_user.id))).scalar_one_or_none()
         partner_label = data.get("organization") or (access.brands if access and access.brands else partner.name)
         for admin_id in settings.admin_ids:
@@ -509,7 +512,7 @@ async def approve_request(callback: CallbackQuery) -> None:
             await callback.answer("Не найден партнёр заявки", show_alert=True); return
         organization = (partner.name.split(" / ", 1)[0] if partner.name else "Не указано")
         now = datetime.now().isoformat(timespec="minutes")
-        row = [request.number, now, organization, user.fio or str(user.tg_id),
+        row = [request.number, now.strftime("%d.%m.%Y"), organization, user.fio or str(user.tg_id),
                request.marketplace, request.product_name, request.sku or "", request.weight_category_g,
                request.units_count, float(request.total_kg), "", "", "", "", "", "", "", "В очереди", request.comment or ""]
         if not await append_request(row):

@@ -2,6 +2,7 @@ import asyncio
 import base64
 import json
 import logging
+import re
 from collections import defaultdict
 from datetime import datetime, timedelta
 
@@ -70,6 +71,25 @@ async def append_request(row: list[object]) -> bool:
             logger.exception("Не удалось записать заявку через резервный шлюз Google Таблиц")
             return False
     return False
+
+
+async def next_request_number(fallback_id: int) -> str:
+    """Allocate the next visible number from the current `Заявки` sheet."""
+    def read() -> str:
+        worksheet = _worksheet()
+        if worksheet is None:
+            return f"З-{fallback_id:04d}"
+        maximum = 0
+        for value in worksheet.col_values(1)[1:]:
+            match = re.search(r"(\d+)$", str(value).strip())
+            if match:
+                maximum = max(maximum, int(match.group(1)))
+        return f"З-{maximum + 1:04d}"
+    try:
+        return await asyncio.to_thread(read)
+    except Exception:
+        logger.exception("Не удалось определить следующий номер заявки из таблицы")
+        return f"З-{fallback_id:04d}"
 
 
 async def append_partner_request(organization: str, row: list[object]) -> bool:
