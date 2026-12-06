@@ -16,6 +16,27 @@ logger = logging.getLogger(__name__)
 settings = load_settings()
 SCOPES = ["https://www.googleapis.com/auth/spreadsheets"]
 
+PARTNER_HEADERS = ["№", "Дата подачи", "Организация", "Менеджер / роль", "Маркетплейс", "Товар", "SKU", "Вес, г", "План, шт.", "План, кг", "Грузоместо 1, шт.", "Грузоместо 2, шт.", "Грузоместо 3, шт.", "Грузоместо 4, шт.", "Грузоместо 5, шт.", "Факт, шт.", "Расхождение, шт.", "Статус", "Комментарий", "Тариф, ₽/шт", "Сумма услуги, ₽", "Оплачено, ₽", "Остаток, ₽"]
+
+
+async def create_partner_sheet(organization: str) -> bool:
+    """Create a compact partner tab; requests remain sourced from `Заявки`."""
+    def create() -> bool:
+        book = _book()
+        if book is None:
+            return False
+        name = organization.strip()
+        if not name or name in {sheet.title for sheet in book.worksheets()}:
+            return False
+        sheet = book.add_worksheet(title=name, rows=1000, cols=len(PARTNER_HEADERS))
+        sheet.update("A1:W1", [PARTNER_HEADERS], value_input_option="USER_ENTERED")
+        return True
+    try:
+        return await asyncio.to_thread(create)
+    except Exception:
+        logger.exception("Не удалось создать лист нового контрагента")
+        return False
+
 
 def _credentials():
     if settings.service_account_json_b64:

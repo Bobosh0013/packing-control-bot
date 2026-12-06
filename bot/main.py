@@ -68,6 +68,10 @@ class CargoForm(StatesGroup):
     confirm = State()
 
 
+class NewPartnerForm(StatesGroup):
+    name = State()
+
+
 def parse_cargo_places(text: str) -> tuple[list[tuple[int, int]], int]:
     """Parse cargo-place notation and return (box groups, total units).
 
@@ -115,6 +119,8 @@ async def show_regulation(message: Message) -> None:
 async def start(message: Message) -> None:
     if not message.from_user:
         return
+
+
     if is_admin(message):
         await message.answer("Добро пожаловать, администратор. Выберите действие.", reply_markup=admin_menu())
         return
@@ -132,6 +138,30 @@ async def start(message: Message) -> None:
         await show_regulation(message)
         return
     await message.answer("Выберите действие.", reply_markup=admin_menu() if is_admin(message) else partner_menu())
+
+
+@router.message(F.text == "➕ Добавить контрагента")
+async def add_partner_start(message: Message, state: FSMContext) -> None:
+    if not is_admin(message):
+        await message.answer("Этот раздел доступен только администратору.")
+        return
+    await state.set_state(NewPartnerForm.name)
+    await message.answer("Введите точное название нового ИП/ООО, как оно должно отображаться в таблице:", reply_markup=form_menu())
+
+
+@router.message(NewPartnerForm.name)
+async def add_partner_finish(message: Message, state: FSMContext) -> None:
+    if not is_admin(message):
+        await state.clear(); return
+    name = (message.text or "").strip()
+    if name in {"⬅️ Назад", "❌ Отмена"}:
+        await state.clear(); await message.answer("Добавление отменено.", reply_markup=admin_menu()); return
+    from bot.sheets import create_partner_sheet
+    if await create_partner_sheet(name):
+        await state.clear()
+        await message.answer(f"✅ Лист «{escape(name)}» создан. Новые заявки этой организации будут подтягиваться автоматически.", parse_mode="HTML", reply_markup=admin_menu())
+    else:
+        await message.answer("Не удалось создать лист. Проверьте название и доступ к таблице.", reply_markup=admin_menu())
 
 
 async def stateless_access_request(message: Message) -> None:

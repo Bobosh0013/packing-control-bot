@@ -11,6 +11,7 @@ def partner_menu() -> ReplyKeyboardMarkup:
 
 def admin_menu() -> ReplyKeyboardMarkup:
     return ReplyKeyboardMarkup(keyboard=[
+        [KeyboardButton(text="➕ Добавить контрагента")],
         [KeyboardButton(text="⏳ Очередь")],
         [KeyboardButton(text="📦 Грузоместа")],
         [KeyboardButton(text="📊 Сводка")],
